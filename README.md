@@ -68,7 +68,7 @@ Other errors, such as an unsupported registry or an archive that cannot be extra
 
 ## Rust API
 
-diffpack-server uses the crate natively, in four steps:
+Native Rust code uses the crate in four steps:
 
 1. `archive_source(registry, name, version)` says where the archive is, or which listing to read first (`pypi` and `composer`).
 2. `choose_archive(registry, version, listing)` picks the archive URL from that listing. It takes the version since 0.5.0, because a Packagist listing covers every version of a package; PyPI ignores it.
