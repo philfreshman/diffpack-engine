@@ -2,53 +2,48 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 env:
-  WASM_PACK_VERSION: 0.15.0
+  # renovate: datasource=github-releases depName=wasm-bindgen/wasm-pack extractVersion=^v(?<version>.+)$
+  WASM_PACK_VERSION: 0.15.1
+  # renovate: datasource=npm depName=@semantic-release/exec
+  SEMANTIC_RELEASE_EXEC_VERSION: 7
 
 jobs:
-  publish:
-    name: publish to npm
+  release:
+    name: release to npm and GitHub
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: write
       id-token: write
     steps:
-      - uses: actions/checkout@v5
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          targets: wasm32-unknown-unknown
+          fetch-depth: 0
+          persist-credentials: false
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
 
-      - uses: taiki-e/install-action@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
         with:
           tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: 26
           registry-url: https://registry.npmjs.org
-
-      - name: Tag must match the crate version
-        run: |
-          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          tag=${GITHUB_REF_NAME#v}
-          if [ "$crate" != "$tag" ]; then
-            echo "::error::tag $GITHUB_REF_NAME says $tag, Cargo.toml says $crate. Bump one of them."
-            exit 1
-          fi
-          echo "version=$crate" >> "$GITHUB_OUTPUT"
-        id: version
 
       - name: wasm-pack build
         run: wasm-pack build --release --target web --scope philfreshman
@@ -60,17 +55,15 @@ jobs:
         run: npm pack --dry-run
         working-directory: pkg
 
-      - name: Publish
-        run: npm publish --access public --provenance
-        working-directory: pkg
+      - name: Version, publish to npm, tag and write the GitHub release
+        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+        with:
+          semantic_version: 25
+          # conventional-changelog-conventionalcommits is kept out of Renovate on purpose: its major must match the
+          # conventional-changelog-writer that the pinned semantic-release ships (semantic-release 25 ships writer 8, which needs preset 9).
+          extra_plugins: |
+            @semantic-release/exec@${{ env.SEMANTIC_RELEASE_EXEC_VERSION }}
+            conventional-changelog-conventionalcommits@9
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Create the GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes \
-            pkg/diffpack_engine_bg.wasm
