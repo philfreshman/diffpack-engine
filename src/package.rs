@@ -326,6 +326,12 @@ pub fn extract_archive_bytes(bytes: &[u8]) -> Result<HashMap<String, FileMapEntr
     extract_archive_bytes_with(bytes, true)
 }
 
+pub fn extract_archive_bytes_keeping_root(
+    bytes: &[u8],
+) -> Result<HashMap<String, FileMapEntry>, String> {
+    extract_archive_bytes_with(bytes, false)
+}
+
 const GUNZIP_READAHEAD: usize = 64 * 1024;
 
 const MAX_DEFLATE_RATIO: usize = 1032;
@@ -515,7 +521,9 @@ fn ensure_directories(files: &mut HashMap<String, FileMapEntry>) {
     }
 }
 
-fn strip_common_root(mut files: HashMap<String, FileMapEntry>) -> HashMap<String, FileMapEntry> {
+pub fn strip_common_root(
+    mut files: HashMap<String, FileMapEntry>,
+) -> HashMap<String, FileMapEntry> {
     let paths: Vec<String> = files.keys().cloned().collect();
     if paths.is_empty() {
         return files;
