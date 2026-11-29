@@ -653,10 +653,11 @@ fn a_second_upload_replaces_the_first() {
 
 #[wasm_bindgen_test]
 fn an_unreadable_upload_rejects_with_its_code_and_keeps_the_active_diff() {
-    let from = zip_of(&[("a/notes.txt", "kept\n")]);
-    uploaded_tree(&from, &from);
+    let kept = zip_of(&[("a/notes.txt", "kept\n")]);
+    let readable = zip_of(&[("a/notes.txt", "replaced\n")]);
+    uploaded_tree(&kept, &kept);
 
-    let error = build_diff_tree_for_archives(&from, b"not an archive", 0.6, false)
+    let error = build_diff_tree_for_archives(&readable, b"not an archive", 0.6, false)
         .expect_err("the second file is no archive");
 
     assert_eq!(
