@@ -41,6 +41,14 @@ impl<E: Clone + 'static> PackageStore<E> {
         request.await
     }
 
+    pub fn replace(&self, key: &str, files: HashMap<String, FileMapEntry>) -> PackageFiles {
+        let files = Rc::new(files);
+        self.extracted
+            .borrow_mut()
+            .insert(key.to_owned(), Rc::clone(&files));
+        files
+    }
+
     fn extracted_package(&self, key: &str) -> Option<PackageFiles> {
         self.extracted.borrow().get(key).cloned()
     }
@@ -231,6 +239,25 @@ mod tests {
         assert_eq!(fetches.get(), 1);
         assert!(Rc::ptr_eq(&first, &second));
         assert!(store.extracted().contains_key(KEY));
+    }
+
+    #[test]
+    fn a_replaced_package_is_read_instead_of_the_one_before() {
+        let store = PackageStore::<String>::new();
+        store.replace(KEY, extracted_files());
+        let mut changed = extracted_files();
+        changed.insert(
+            "README.md".to_string(),
+            FileMapEntry {
+                file_type: FileType::File,
+                content: "new\n".to_string(),
+            },
+        );
+
+        let replaced = store.replace(KEY, changed);
+
+        assert!(Rc::ptr_eq(&store.extracted()[KEY], &replaced));
+        assert!(replaced.contains_key("README.md"));
     }
 
     #[test]
