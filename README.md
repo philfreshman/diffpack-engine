@@ -62,7 +62,7 @@ set_proxy_origin("https://diffpack-proxy.philipswiezak.workers.dev");
 
 ## Errors
 
-A failed download, a Composer version that cannot be downloaded, or an uploaded archive that cannot be read rejects with an `Error`. Its `message` is a sentence for people, such as `Couldn't download https://static.crates.io/crates/itoa/itoa-9.9.9.crate (HTTP 404)`, and it carries these properties:
+A failed download or a Composer version that cannot be downloaded rejects with an `Error`. An uploaded archive that cannot be read throws one, because `build_diff_tree_for_archives` runs synchronously. Its `message` is a sentence for people, such as `Couldn't download https://static.crates.io/crates/itoa/itoa-9.9.9.crate (HTTP 404)`, and it carries these properties:
 
 | Property | Value |
 | :- | :- |
