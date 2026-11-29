@@ -1,6 +1,6 @@
 use diffpack_engine::{
-    build_diff_tree_for_package, get_diff_for_comparison, get_diff_for_path, prefetch_package,
-    set_proxy_origin,
+    build_diff_tree_for_archives, build_diff_tree_for_package, get_diff_for_comparison,
+    get_diff_for_path, prefetch_package, set_proxy_origin,
 };
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -609,4 +609,70 @@ async fn a_composer_build_of_two_versions_requests_their_listing_once() {
         .filter(|url| url.contains("/v1/composer/p2/"))
         .count();
     assert_eq!(listing_requests, 1, "{requested:?}");
+}
+
+fn uploaded_tree(from: &[u8], to: &[u8]) -> DiffEntry {
+    let value = build_diff_tree_for_archives(from, to, 0.6, false).expect("both archives unpack");
+    serde_wasm_bindgen::from_value(value).expect("diff tree should deserialize")
+}
+
+fn active_file(path: &str) -> FileDiff {
+    let value = get_diff_for_path(path.to_string(), None, false).expect("a diff is active");
+    serde_wasm_bindgen::from_value(value).expect("file diff should deserialize")
+}
+
+#[wasm_bindgen_test]
+fn two_uploaded_archives_become_the_active_diff() {
+    let from = zip_of(&[("project-1.0/src/lib.rs", "one\n")]);
+    let to = zip_of(&[("project-2.0/src/lib.rs", "two\n")]);
+
+    let tree = uploaded_tree(&from, &to);
+
+    let mut modified = Vec::new();
+    modified_files(&tree, &mut modified);
+    assert_eq!(modified, vec!["src/lib.rs".to_string()]);
+    assert_eq!(
+        active_file("src/lib.rs").data,
+        "--- from/src/lib.rs\n+++ to/src/lib.rs\n- one\n+ two"
+    );
+}
+
+#[wasm_bindgen_test]
+fn a_second_upload_replaces_the_first() {
+    let first = zip_of(&[("a/notes.txt", "first\n")]);
+    let second = zip_of(&[("a/notes.txt", "second\n")]);
+    uploaded_tree(&first, &first);
+
+    uploaded_tree(&first, &second);
+
+    assert_eq!(
+        active_file("notes.txt").data,
+        "--- from/notes.txt\n+++ to/notes.txt\n- first\n+ second"
+    );
+}
+
+#[wasm_bindgen_test]
+fn an_unreadable_upload_rejects_with_its_code_and_keeps_the_active_diff() {
+    let from = zip_of(&[("a/notes.txt", "kept\n")]);
+    uploaded_tree(&from, &from);
+
+    let error = build_diff_tree_for_archives(&from, b"not an archive", 0.6, false)
+        .expect_err("the second file is no archive");
+
+    assert_eq!(
+        text_property(&error, "code").as_deref(),
+        Some("unreadable_archive")
+    );
+    let message = text_property(&error, "message").unwrap_or_default();
+    assert!(
+        message.starts_with("Couldn't read the \"to\" archive"),
+        "the message names the side: {message}"
+    );
+    assert_eq!(
+        active_file("notes.txt"),
+        FileDiff {
+            data: "kept\n".to_string(),
+            is_diff: false,
+        }
+    );
 }

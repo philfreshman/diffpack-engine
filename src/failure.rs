@@ -12,6 +12,7 @@ pub enum FailureCode {
     UnsupportedArchiveHost,
     ProxyNotConfigured,
     ProxyUnreachable,
+    UnreadableArchive,
 }
 
 impl FailureCode {
@@ -26,6 +27,7 @@ impl FailureCode {
             FailureCode::UnsupportedArchiveHost => "unsupported_archive_host",
             FailureCode::ProxyNotConfigured => "proxy_not_configured",
             FailureCode::ProxyUnreachable => "proxy_unreachable",
+            FailureCode::UnreadableArchive => "unreadable_archive",
         }
     }
 }
@@ -118,5 +120,9 @@ mod tests {
             "proxy_not_configured"
         );
         assert_eq!(FailureCode::ProxyUnreachable.as_str(), "proxy_unreachable");
+        assert_eq!(
+            FailureCode::UnreadableArchive.as_str(),
+            "unreadable_archive"
+        );
     }
 }
