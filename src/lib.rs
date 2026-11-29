@@ -52,6 +52,12 @@ async fn get_or_fetch_package(
     packages.get_or_fetch(key, fetch).await
 }
 
+fn make_active(from_key: String, to_key: String) {
+    ACTIVE_DIFF.with(|state| {
+        *state.borrow_mut() = Some(ActiveDiff { from_key, to_key });
+    });
+}
+
 fn file_content<'a>(files: &'a HashMap<String, FileMapEntry>, path: &str) -> Option<&'a str> {
     files.get(path).and_then(|entry| match entry.file_type {
         FileType::File => Some(entry.content.as_str()),
@@ -139,11 +145,10 @@ pub async fn build_diff_tree_for_package(
         ignore_whitespace,
     );
 
-    let from_key = cache_key(&registry, &pkg, &from);
-    let to_key = cache_key(&registry, &pkg, &to);
-    ACTIVE_DIFF.with(|state| {
-        *state.borrow_mut() = Some(ActiveDiff { from_key, to_key });
-    });
+    make_active(
+        cache_key(&registry, &pkg, &from),
+        cache_key(&registry, &pkg, &to),
+    );
 
     Ok(serde_wasm_bindgen::to_value(&tree)?)
 }
