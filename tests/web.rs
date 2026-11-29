@@ -638,6 +638,24 @@ fn two_uploaded_archives_become_the_active_diff() {
 }
 
 #[wasm_bindgen_test]
+fn two_zips_made_by_macos_finder_compare_file_by_file() {
+    let from = zip_of(&[
+        ("project-1.0/src/lib.rs", "one\n"),
+        ("__MACOSX/project-1.0/src/._lib.rs", "Mac OS X metadata"),
+    ]);
+    let to = zip_of(&[
+        ("project-2.0/src/lib.rs", "two\n"),
+        ("__MACOSX/project-2.0/src/._lib.rs", "Mac OS X metadata"),
+    ]);
+
+    let tree = uploaded_tree(&from, &to);
+
+    let mut modified = Vec::new();
+    modified_files(&tree, &mut modified);
+    assert_eq!(modified, vec!["src/lib.rs".to_string()]);
+}
+
+#[wasm_bindgen_test]
 fn a_second_upload_replaces_the_first() {
     let first = zip_of(&[("a/notes.txt", "first\n")]);
     let second = zip_of(&[("a/notes.txt", "second\n")]);

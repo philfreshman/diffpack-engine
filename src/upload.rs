@@ -1,5 +1,5 @@
 use crate::failure::{CodedFailure, FailureCode};
-use crate::package::extract_archive_bytes;
+use crate::package::{extract_archive_bytes_keeping_root, strip_common_root};
 use crate::types::{FileMapEntry, FileType};
 use std::collections::HashMap;
 
@@ -27,15 +27,42 @@ impl UploadSide {
 
 const NO_FILES: &str = "it holds no files";
 
+const MACOS_METADATA_FOLDER: &str = "__MACOSX";
+
+const APPLE_DOUBLE_PREFIX: &str = "._";
+
 pub fn unpack_upload(
     side: UploadSide,
     bytes: &[u8],
 ) -> Result<HashMap<String, FileMapEntry>, CodedFailure> {
-    let files = extract_archive_bytes(bytes).map_err(|reason| unreadable(side, &reason))?;
+    let files =
+        extract_archive_bytes_keeping_root(bytes).map_err(|reason| unreadable(side, &reason))?;
+    let files = strip_common_root(without_macos_metadata(files));
     if holds_no_files(&files) {
         return Err(unreadable(side, NO_FILES));
     }
     Ok(files)
+}
+
+fn without_macos_metadata(
+    mut files: HashMap<String, FileMapEntry>,
+) -> HashMap<String, FileMapEntry> {
+    files.retain(|path, _| !is_macos_metadata(path));
+    files
+}
+
+fn is_macos_metadata(path: &str) -> bool {
+    is_in_macos_metadata_folder(path) || is_apple_double_file(path)
+}
+
+fn is_in_macos_metadata_folder(path: &str) -> bool {
+    path.split('/').next() == Some(MACOS_METADATA_FOLDER)
+}
+
+fn is_apple_double_file(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| name.starts_with(APPLE_DOUBLE_PREFIX))
 }
 
 fn holds_no_files(files: &HashMap<String, FileMapEntry>) -> bool {
@@ -104,6 +131,47 @@ mod tests {
         let files = unpack_upload(UploadSide::To, &archive).expect("a valid zip");
 
         assert_eq!(content_of(&files, "src/lib.rs"), "two\n");
+    }
+
+    fn sorted_paths(files: &HashMap<String, FileMapEntry>) -> Vec<&str> {
+        let mut paths: Vec<&str> = files.keys().map(String::as_str).collect();
+        paths.sort_unstable();
+        paths
+    }
+
+    #[test]
+    fn a_zip_made_by_macos_finder_unpacks_without_its_metadata_folder() {
+        let archive = zip_of(&[
+            ("project/src/lib.rs", "one\n"),
+            ("__MACOSX/project/src/._lib.rs", "Mac OS X metadata"),
+        ]);
+
+        let files = unpack_upload(UploadSide::From, &archive).expect("a valid zip");
+
+        assert_eq!(sorted_paths(&files), vec!["src", "src/lib.rs"]);
+    }
+
+    #[test]
+    fn apple_double_files_beside_the_files_they_describe_are_left_out() {
+        let archive = tar_gz_of(&[
+            ("._project", "Mac OS X metadata"),
+            ("project/notes.txt", "one\n"),
+            ("project/._notes.txt", "Mac OS X metadata"),
+        ]);
+
+        let files = unpack_upload(UploadSide::To, &archive).expect("a valid tarball");
+
+        assert_eq!(sorted_paths(&files), vec!["notes.txt"]);
+    }
+
+    #[test]
+    fn a_zip_of_macos_metadata_only_is_unreadable() {
+        let archive = zip_of(&[("__MACOSX/._notes.txt", "Mac OS X metadata")]);
+
+        let failure =
+            unpack_upload(UploadSide::From, &archive).expect_err("only metadata is no files");
+
+        assert_eq!(failure.code, "unreadable_archive");
     }
 
     #[test]
