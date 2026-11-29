@@ -8,6 +8,7 @@ mod patch;
 mod proxy;
 mod store;
 mod types;
+mod upload;
 
 pub use crate::core::{build_diff_tree, get_diff_content, whitespace_mode};
 pub use crate::package::{
@@ -18,6 +19,7 @@ pub use crate::package::{
 pub use crate::patch::{build_patch, Patch};
 use crate::store::{PackageFiles, PackageStore};
 pub use crate::types::{DiffFileEntry, DiffStatus, FileMapEntry, FileType};
+use crate::upload::{unpack_upload, UploadSide};
 use serde::Serialize;
 pub use similar::WhitespaceMode;
 use std::cell::RefCell;
@@ -148,6 +150,33 @@ pub async fn build_diff_tree_for_package(
     make_active(
         cache_key(&registry, &pkg, &from),
         cache_key(&registry, &pkg, &to),
+    );
+
+    Ok(serde_wasm_bindgen::to_value(&tree)?)
+}
+
+#[wasm_bindgen]
+pub fn build_diff_tree_for_archives(
+    from_archive: &[u8],
+    to_archive: &[u8],
+    similarity_threshold: f64,
+    ignore_whitespace: bool,
+) -> Result<JsValue, JsValue> {
+    let from_files = unpack_upload(UploadSide::From, from_archive)?;
+    let to_files = unpack_upload(UploadSide::To, to_archive)?;
+    let packages = PACKAGES.with(Rc::clone);
+    let from_files = packages.replace(UploadSide::From.cache_key(), from_files);
+    let to_files = packages.replace(UploadSide::To.cache_key(), to_files);
+    let tree = core::build_diff_tree(
+        &from_files,
+        &to_files,
+        similarity_threshold,
+        ignore_whitespace,
+    );
+
+    make_active(
+        UploadSide::From.cache_key().to_owned(),
+        UploadSide::To.cache_key().to_owned(),
     );
 
     Ok(serde_wasm_bindgen::to_value(&tree)?)
