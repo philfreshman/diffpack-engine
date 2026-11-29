@@ -41,7 +41,7 @@ const tree = build_diff_tree_for_archives(from, to, 0.75, false);
 const { data, isDiff } = get_diff_for_path("index.js", undefined, false);
 ```
 
-- It takes `.tgz`, `.tar.gz`, `.tar`, `.zip` and gzipped zip files, recognised by their content rather than their name. A single folder at the top of an archive is removed, as it is for registry archives.
+- It takes `.tgz`, `.tar.gz`, `.tar`, `.zip` and gzipped zip files, recognised by their content rather than their name. A single folder at the top of an archive is removed, as it is for registry archives. The metadata macOS adds when it makes an archive, the `__MACOSX` folder and the `._` files, is left out first, so a zip made in Finder compares like any other.
 - It runs synchronously and makes the two archives the active diff, which `get_diff_for_path` reads from. Each call replaces the archives of the one before, and they are never cached under a registry, package or version.
 - Both archives are unpacked before anything is replaced, so a call that fails leaves the active diff as it was.
 
