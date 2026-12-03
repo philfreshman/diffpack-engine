@@ -1,13 +1,15 @@
 mod lexer;
+mod module_files;
 mod regions;
 
 use crate::file_content;
 use crate::patch::Patch;
 use crate::types::FileMapEntry;
+use module_files::TestModules;
 use regions::{LineRange, RustSource};
 use std::collections::HashMap;
 
-const RUST_EXTENSION: &str = ".rs";
+pub(super) const RUST_EXTENSION: &str = ".rs";
 const TEST_MARKERS: [&str; 3] = ["test", "bench", "quickcheck"];
 const PATCH_HEADER_LINES: usize = 2;
 const REMOVED_PREFIX: &str = "- ";
@@ -17,14 +19,17 @@ const PREFIX_LENGTH: usize = 2;
 struct TestLines(Vec<LineRange>);
 
 impl TestLines {
-    fn of(files: &HashMap<String, FileMapEntry>, path: &str) -> Self {
+    fn of(modules: &mut TestModules, path: &str) -> Self {
         if !path.ends_with(RUST_EXTENSION) {
             return TestLines::none();
         }
-        let Some(content) = file_content(files, path) else {
+        let Some(content) = file_content(modules.files(), path) else {
             return TestLines::none();
         };
 
+        if modules.is_test_file(path) {
+            return TestLines::everything();
+        }
         if !mentions_tests(content) {
             return TestLines::none();
         }
@@ -33,6 +38,13 @@ impl TestLines {
 
     fn none() -> Self {
         TestLines(Vec::new())
+    }
+
+    fn everything() -> Self {
+        TestLines(vec![LineRange {
+            start: 0,
+            end: usize::MAX,
+        }])
     }
 
     fn is_empty(&self) -> bool {
@@ -44,7 +56,7 @@ impl TestLines {
     }
 }
 
-fn mentions_tests(content: &str) -> bool {
+pub(super) fn mentions_tests(content: &str) -> bool {
     TEST_MARKERS.iter().any(|marker| content.contains(marker))
 }
 
@@ -101,8 +113,8 @@ fn absorb_blank_rows_into_tests(rows: &mut [ChangedRow]) {
 }
 
 pub(crate) struct ComparisonTests<'a> {
-    from_files: &'a HashMap<String, FileMapEntry>,
-    to_files: &'a HashMap<String, FileMapEntry>,
+    from: TestModules<'a>,
+    to: TestModules<'a>,
 }
 
 impl<'a> ComparisonTests<'a> {
@@ -111,19 +123,19 @@ impl<'a> ComparisonTests<'a> {
         to_files: &'a HashMap<String, FileMapEntry>,
     ) -> Self {
         ComparisonTests {
-            from_files,
-            to_files,
+            from: TestModules::new(from_files),
+            to: TestModules::new(to_files),
         }
     }
 
-    fn test_lines(&self, from_path: &str, to_path: &str) -> (TestLines, TestLines) {
+    fn test_lines(&mut self, from_path: &str, to_path: &str) -> (TestLines, TestLines) {
         (
-            TestLines::of(self.from_files, from_path),
-            TestLines::of(self.to_files, to_path),
+            TestLines::of(&mut self.from, from_path),
+            TestLines::of(&mut self.to, to_path),
         )
     }
 
-    pub fn changed_test_rows(&self, from_path: &str, to_path: &str, patch: &Patch) -> Vec<u32> {
+    pub fn changed_test_rows(&mut self, from_path: &str, to_path: &str, patch: &Patch) -> Vec<u32> {
         let (from_tests, to_tests) = self.test_lines(from_path, to_path);
         if from_tests.is_empty() && to_tests.is_empty() {
             return Vec::new();
@@ -271,6 +283,56 @@ mod tests {
     }
 
     #[test]
+    fn every_changed_line_of_a_test_module_file_is_a_test_line() {
+        let lib = "pub fn product() {}\n#[cfg(test)]\nmod tests;\n";
+        let from_files = package(&[("src/lib.rs", lib), ("src/tests.rs", "fn helper() {}\n")]);
+        let to_files = package(&[
+            ("src/lib.rs", lib),
+            ("src/tests.rs", "fn helper() {}\nfn more() {}\n"),
+        ]);
+        let patch = build_patch(
+            "src/tests.rs",
+            Some("fn helper() {}\n"),
+            Some("fn helper() {}\nfn more() {}\n"),
+            false,
+        );
+
+        let rows = ComparisonTests::new(&from_files, &to_files).changed_test_rows(
+            "src/tests.rs",
+            "src/tests.rs",
+            &patch,
+        );
+
+        assert_eq!(rows, [1]);
+    }
+
+    #[test]
+    fn a_module_that_became_a_test_module_marks_only_its_added_lines() {
+        let from_files = package(&[
+            ("src/lib.rs", "mod extra;\n"),
+            ("src/extra.rs", "fn old() {}\n"),
+        ]);
+        let to_files = package(&[
+            ("src/lib.rs", "#[cfg(test)]\nmod extra;\n"),
+            ("src/extra.rs", "fn new() {}\n"),
+        ]);
+        let patch = build_patch(
+            "src/extra.rs",
+            Some("fn old() {}\n"),
+            Some("fn new() {}\n"),
+            false,
+        );
+
+        let rows = ComparisonTests::new(&from_files, &to_files).changed_test_rows(
+            "src/extra.rs",
+            "src/extra.rs",
+            &patch,
+        );
+
+        assert_eq!(rows, [1]);
+    }
+
+    #[test]
     fn an_added_test_file_is_test_from_its_first_line() {
         let to = "#![cfg(test)]\nfn helper() {}";
         let from_files = package(&[]);
@@ -281,6 +343,21 @@ mod tests {
             ComparisonTests::new(&from_files, &to_files).changed_test_rows(RUST, RUST, &patch);
 
         assert_eq!(rows, [0, 1]);
+    }
+
+    #[test]
+    fn every_changed_line_of_a_cargo_integration_test_is_a_test_line() {
+        let path = "tests/api.rs";
+        let (from, to) = ("fn a() {}\n", "fn a() {}\nfn b() {}\n");
+        let manifest = ("Cargo.toml", "[package]\n");
+        let from_files = package(&[manifest, (path, from)]);
+        let to_files = package(&[manifest, (path, to)]);
+        let patch = build_patch(path, Some(from), Some(to), false);
+
+        let rows =
+            ComparisonTests::new(&from_files, &to_files).changed_test_rows(path, path, &patch);
+
+        assert_eq!(rows, [1]);
     }
 
     #[test]
