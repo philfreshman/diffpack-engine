@@ -17,6 +17,19 @@ struct DiffEntry {
     status: String,
     #[serde(default)]
     children: Option<Vec<DiffEntry>>,
+    #[serde(default)]
+    test_only: bool,
+}
+
+fn find_entry<'t>(entry: &'t DiffEntry, path: &str) -> Option<&'t DiffEntry> {
+    if entry.path == path {
+        return Some(entry);
+    }
+    entry
+        .children
+        .iter()
+        .flatten()
+        .find_map(|child| find_entry(child, path))
 }
 
 fn all_statuses(entry: &DiffEntry, out: &mut Vec<String>) {
@@ -173,6 +186,21 @@ async fn a_rust_diff_marks_the_changed_lines_inside_tests() {
         "{:?}",
         diff.test_lines
     );
+}
+
+#[wasm_bindgen_test]
+async fn a_rust_file_that_is_all_test_code_is_marked_test_only_in_the_tree() {
+    let tree = diff_tree("base64", "0.21.7", "0.22.0").await;
+    let marked = |path: &str| {
+        find_entry(&tree, path)
+            .unwrap_or_else(|| panic!("{path} is in the tree"))
+            .test_only
+    };
+
+    assert!(marked("src/engine/naive.rs"));
+    assert!(marked("benches/benchmarks.rs"));
+    assert!(!marked("src/lib.rs"));
+    assert!(!marked("Cargo.toml"));
 }
 
 fn downloads_of(archive_url: &str) -> u32 {
