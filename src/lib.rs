@@ -8,6 +8,7 @@ mod patch;
 mod proxy;
 mod rust_tests;
 mod store;
+mod tagged_tree;
 mod types;
 mod upload;
 
@@ -18,8 +19,9 @@ pub use crate::package::{
     unpack_archive, ArchiveSource, PyPiResponse, PyPiUrl,
 };
 pub use crate::patch::{build_patch, Patch};
-use crate::rust_tests::ComparisonTests;
+use crate::rust_tests::{test_only_paths, ComparisonTests};
 use crate::store::{PackageFiles, PackageStore};
+use crate::tagged_tree::TaggedTree;
 pub use crate::types::{DiffFileEntry, DiffStatus, FileMapEntry, FileType};
 use crate::upload::{unpack_upload, UploadSide};
 use serde::Serialize;
@@ -162,7 +164,10 @@ pub async fn build_diff_tree_for_package(
         cache_key(&registry, &pkg, &to),
     );
 
-    Ok(serde_wasm_bindgen::to_value(&tree)?)
+    let test_only = test_only_paths(&tree, &from_files, &to_files, ignore_whitespace);
+    Ok(serde_wasm_bindgen::to_value(&TaggedTree::new(
+        &tree, &test_only,
+    ))?)
 }
 
 #[wasm_bindgen]
@@ -189,7 +194,10 @@ pub fn build_diff_tree_for_archives(
         UploadSide::To.cache_key().to_owned(),
     );
 
-    Ok(serde_wasm_bindgen::to_value(&tree)?)
+    let test_only = test_only_paths(&tree, &from_files, &to_files, ignore_whitespace);
+    Ok(serde_wasm_bindgen::to_value(&TaggedTree::new(
+        &tree, &test_only,
+    ))?)
 }
 
 #[wasm_bindgen]

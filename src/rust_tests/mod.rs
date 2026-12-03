@@ -3,11 +3,11 @@ mod module_files;
 mod regions;
 
 use crate::file_content;
-use crate::patch::Patch;
-use crate::types::FileMapEntry;
+use crate::patch::{build_patch, Patch};
+use crate::types::{DiffFileEntry, DiffStatus, FileMapEntry, FileType};
 use module_files::TestModules;
 use regions::{LineRange, RustSource};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) const RUST_EXTENSION: &str = ".rs";
 const TEST_MARKERS: [&str; 3] = ["test", "bench", "quickcheck"];
@@ -15,6 +15,7 @@ const PATCH_HEADER_LINES: usize = 2;
 const REMOVED_PREFIX: &str = "- ";
 const ADDED_PREFIX: &str = "+ ";
 const PREFIX_LENGTH: usize = 2;
+const INNER_ATTRIBUTE: &str = "#![";
 
 struct TestLines(Vec<LineRange>);
 
@@ -146,6 +147,88 @@ impl<'a> ComparisonTests<'a> {
             .filter(|row| row.is_test)
             .map(|row| row.index)
             .collect()
+    }
+
+    pub fn is_whole_test_file(&mut self, path: &str) -> bool {
+        if !path.ends_with(RUST_EXTENSION) {
+            return false;
+        }
+        if self.to.is_test_file(path) {
+            return true;
+        }
+        file_content(self.to.files(), path).is_some_and(|content| {
+            content.contains(INNER_ATTRIBUTE)
+                && mentions_tests(content)
+                && RustSource::parse(content).is_test_only()
+        })
+    }
+
+    pub fn is_test_only(
+        &mut self,
+        from_path: &str,
+        to_path: &str,
+        ignore_whitespace: bool,
+    ) -> bool {
+        let (from_tests, to_tests) = self.test_lines(from_path, to_path);
+        if from_tests.is_empty() && to_tests.is_empty() {
+            return false;
+        }
+
+        let patch = build_patch(
+            to_path,
+            file_content(self.from.files(), from_path),
+            file_content(self.to.files(), to_path),
+            ignore_whitespace,
+        );
+        let rows = changed_rows(&patch, &from_tests, &to_tests);
+        if rows.is_empty() {
+            return self.is_whole_test_file(to_path);
+        }
+        rows.iter().any(|row| row.is_test) && rows.iter().all(|row| row.is_test || row.is_blank)
+    }
+}
+
+fn is_test_code(
+    node: &DiffFileEntry,
+    tests: &mut ComparisonTests,
+    ignore_whitespace: bool,
+) -> bool {
+    if node.status == DiffStatus::Unchanged {
+        return tests.is_whole_test_file(&node.path);
+    }
+    let from_path = node.old_path.as_deref().unwrap_or(&node.path);
+    tests.is_test_only(from_path, &node.path, ignore_whitespace)
+}
+
+pub(crate) fn test_only_paths(
+    tree: &DiffFileEntry,
+    from_files: &HashMap<String, FileMapEntry>,
+    to_files: &HashMap<String, FileMapEntry>,
+    ignore_whitespace: bool,
+) -> HashSet<String> {
+    let mut tests = ComparisonTests::new(from_files, to_files);
+    let mut paths = HashSet::new();
+    collect_test_only(tree, &mut tests, ignore_whitespace, &mut paths);
+    paths
+}
+
+fn collect_test_only(
+    node: &DiffFileEntry,
+    tests: &mut ComparisonTests,
+    ignore_whitespace: bool,
+    paths: &mut HashSet<String>,
+) {
+    match node.file_type {
+        FileType::Directory => {
+            for child in node.children.iter().flatten() {
+                collect_test_only(child, tests, ignore_whitespace, paths);
+            }
+        }
+        FileType::File => {
+            if is_test_code(node, tests, ignore_whitespace) {
+                paths.insert(node.path.clone());
+            }
+        }
     }
 }
 
@@ -345,19 +428,80 @@ mod tests {
         assert_eq!(rows, [0, 1]);
     }
 
+    fn test_only_between(from: &[(&str, &str)], to: &[(&str, &str)]) -> Vec<String> {
+        let (from, to) = (package(from), package(to));
+        let tree = crate::core::build_diff_tree(&from, &to, 0.75, false);
+        let mut paths: Vec<String> = test_only_paths(&tree, &from, &to, false)
+            .into_iter()
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    const LIB_WITH_TESTS: &str =
+        "pub fn answer() -> u32 { 42 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() {}\n}\n";
+    const LIB_WITH_MORE_TESTS: &str = "pub fn answer() -> u32 { 42 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() {}\n\n    #[test]\n    fn two() {}\n}\n";
+
     #[test]
-    fn every_changed_line_of_a_cargo_integration_test_is_a_test_line() {
-        let path = "tests/api.rs";
-        let (from, to) = ("fn a() {}\n", "fn a() {}\nfn b() {}\n");
+    fn a_file_whose_changes_are_all_test_code_is_test_only() {
+        assert_eq!(
+            test_only_between(&[(RUST, LIB_WITH_TESTS)], &[(RUST, LIB_WITH_MORE_TESTS)]),
+            [RUST]
+        );
+    }
+
+    #[test]
+    fn a_product_change_beside_the_tests_makes_it_not_test_only() {
+        let to = LIB_WITH_MORE_TESTS.replace("42", "43");
+        assert_eq!(
+            test_only_between(&[(RUST, LIB_WITH_TESTS)], &[(RUST, &to)]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_blank_line_does_not_count_against_test_only() {
+        let from = "#[test]\nfn one() {}\n";
+        let to = "#[test]\nfn one() {}\n\n#[test]\nfn two() {}\n";
+        assert_eq!(test_only_between(&[(RUST, from)], &[(RUST, to)]), [RUST]);
+    }
+
+    #[test]
+    fn an_integration_test_file_is_test_only_whether_changed_or_not() {
         let manifest = ("Cargo.toml", "[package]\n");
-        let from_files = package(&[manifest, (path, from)]);
-        let to_files = package(&[manifest, (path, to)]);
-        let patch = build_patch(path, Some(from), Some(to), false);
+        assert_eq!(
+            test_only_between(
+                &[
+                    manifest,
+                    ("tests/api.rs", "fn a() {}\n"),
+                    ("tests/same.rs", "fn s() {}\n")
+                ],
+                &[
+                    manifest,
+                    ("tests/api.rs", "fn b() {}\n"),
+                    ("tests/same.rs", "fn s() {}\n"),
+                    ("benches/new.rs", "fn n() {}\n"),
+                ],
+            ),
+            ["benches/new.rs", "tests/api.rs", "tests/same.rs"]
+        );
+    }
 
-        let rows =
-            ComparisonTests::new(&from_files, &to_files).changed_test_rows(path, path, &patch);
+    #[test]
+    fn an_unchanged_file_is_test_only_when_all_of_it_is_test_code() {
+        let only_tests = "#![cfg(test)]\nfn helper() {}\n";
+        let product = "pub fn product() {}\n#[test]\nfn checks() {}\n";
+        let files = [("src/helpers.rs", only_tests), ("src/product.rs", product)];
+        assert_eq!(test_only_between(&files, &files), ["src/helpers.rs"]);
+    }
 
-        assert_eq!(rows, [1]);
+    #[test]
+    fn only_rust_files_are_judged() {
+        let manifest = ("Cargo.toml", "[package]\n");
+        assert_eq!(
+            test_only_between(&[manifest], &[manifest, ("tests/run.py", "#[test]\n")]),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -385,5 +529,18 @@ mod tests {
             &["pub fn a() {}", "", "pub fn b() {}", "#[test]", "fn t() {}"],
         );
         assert_eq!(rows, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_test_file_renamed_without_a_change_stays_test_only() {
+        let manifest = ("Cargo.toml", "[package]\n");
+        let body = "fn helper() {}\n";
+        assert_eq!(
+            test_only_between(
+                &[manifest, ("tests/old.rs", body)],
+                &[manifest, ("tests/new.rs", body)],
+            ),
+            ["tests/new.rs"]
+        );
     }
 }
