@@ -1,0 +1,312 @@
+mod lexer;
+mod regions;
+
+use crate::file_content;
+use crate::patch::Patch;
+use crate::types::FileMapEntry;
+use regions::{LineRange, RustSource};
+use std::collections::HashMap;
+
+const RUST_EXTENSION: &str = ".rs";
+const TEST_MARKERS: [&str; 3] = ["test", "bench", "quickcheck"];
+const PATCH_HEADER_LINES: usize = 2;
+const REMOVED_PREFIX: &str = "- ";
+const ADDED_PREFIX: &str = "+ ";
+const PREFIX_LENGTH: usize = 2;
+
+struct TestLines(Vec<LineRange>);
+
+impl TestLines {
+    fn of(files: &HashMap<String, FileMapEntry>, path: &str) -> Self {
+        if !path.ends_with(RUST_EXTENSION) {
+            return TestLines::none();
+        }
+        let Some(content) = file_content(files, path) else {
+            return TestLines::none();
+        };
+
+        if !mentions_tests(content) {
+            return TestLines::none();
+        }
+        TestLines(RustSource::parse(content).test_regions())
+    }
+
+    fn none() -> Self {
+        TestLines(Vec::new())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn contains(&self, line: usize) -> bool {
+        self.0.iter().any(|range| range.contains(line))
+    }
+}
+
+fn mentions_tests(content: &str) -> bool {
+    TEST_MARKERS.iter().any(|marker| content.contains(marker))
+}
+
+struct ChangedRow {
+    index: u32,
+    is_test: bool,
+    is_blank: bool,
+}
+
+fn changed_rows(patch: &Patch, from_tests: &TestLines, to_tests: &TestLines) -> Vec<ChangedRow> {
+    if !patch.is_diff {
+        return Vec::new();
+    }
+
+    let mut rows = Vec::new();
+    let mut old_line = 0;
+    let mut new_line = 0;
+
+    for (index, line) in patch.data.split('\n').skip(PATCH_HEADER_LINES).enumerate() {
+        let is_test = if line.starts_with(REMOVED_PREFIX) {
+            old_line += 1;
+            from_tests.contains(old_line - 1)
+        } else if line.starts_with(ADDED_PREFIX) {
+            new_line += 1;
+            to_tests.contains(new_line - 1)
+        } else {
+            old_line += 1;
+            new_line += 1;
+            continue;
+        };
+        rows.push(ChangedRow {
+            index: index as u32,
+            is_test,
+            is_blank: line
+                .get(PREFIX_LENGTH..)
+                .unwrap_or_default()
+                .trim()
+                .is_empty(),
+        });
+    }
+
+    absorb_blank_rows_into_tests(&mut rows);
+    rows
+}
+
+fn absorb_blank_rows_into_tests(rows: &mut [ChangedRow]) {
+    for run in rows.chunk_by_mut(|row, next| next.index == row.index + 1) {
+        if run.iter().any(|row| row.is_test) {
+            for row in run.iter_mut().filter(|row| row.is_blank) {
+                row.is_test = true;
+            }
+        }
+    }
+}
+
+pub(crate) struct ComparisonTests<'a> {
+    from_files: &'a HashMap<String, FileMapEntry>,
+    to_files: &'a HashMap<String, FileMapEntry>,
+}
+
+impl<'a> ComparisonTests<'a> {
+    pub fn new(
+        from_files: &'a HashMap<String, FileMapEntry>,
+        to_files: &'a HashMap<String, FileMapEntry>,
+    ) -> Self {
+        ComparisonTests {
+            from_files,
+            to_files,
+        }
+    }
+
+    fn test_lines(&self, from_path: &str, to_path: &str) -> (TestLines, TestLines) {
+        (
+            TestLines::of(self.from_files, from_path),
+            TestLines::of(self.to_files, to_path),
+        )
+    }
+
+    pub fn changed_test_rows(&self, from_path: &str, to_path: &str, patch: &Patch) -> Vec<u32> {
+        let (from_tests, to_tests) = self.test_lines(from_path, to_path);
+        if from_tests.is_empty() && to_tests.is_empty() {
+            return Vec::new();
+        }
+
+        changed_rows(patch, &from_tests, &to_tests)
+            .into_iter()
+            .filter(|row| row.is_test)
+            .map(|row| row.index)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod test_package {
+    use crate::types::{FileMapEntry, FileType};
+    use std::collections::HashMap;
+
+    pub fn package(files: &[(&str, &str)]) -> HashMap<String, FileMapEntry> {
+        files
+            .iter()
+            .map(|(path, content)| {
+                (
+                    path.to_string(),
+                    FileMapEntry {
+                        file_type: FileType::File,
+                        content: content.to_string(),
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_package::package;
+    use super::*;
+    use crate::patch::build_patch;
+
+    const RUST: &str = "src/lib.rs";
+
+    fn rows_between_at(
+        path: &str,
+        from: &[&str],
+        to: &[&str],
+        ignore_whitespace: bool,
+    ) -> Vec<u32> {
+        let (from, to) = (from.join("\n"), to.join("\n"));
+        let from_files = package(&[(path, &from)]);
+        let to_files = package(&[(path, &to)]);
+        let patch = build_patch(path, Some(&from), Some(&to), ignore_whitespace);
+        ComparisonTests::new(&from_files, &to_files).changed_test_rows(path, path, &patch)
+    }
+
+    fn rows_between(from: &[&str], to: &[&str]) -> Vec<u32> {
+        rows_between_at(RUST, from, to, false)
+    }
+
+    #[test]
+    fn marks_a_test_removed_from_the_old_version() {
+        let rows = rows_between(
+            &["fn product() {}", "#[test]", "fn gone() {", "}"],
+            &["fn product() {}", "fn new_product() {}"],
+        );
+        assert_eq!(rows, [1, 2, 3]);
+    }
+
+    #[test]
+    fn marks_a_test_added_to_the_new_version() {
+        let rows = rows_between(
+            &["fn old_product() {}", "fn product() {}"],
+            &["#[test]", "fn arrived() {", "}", "fn product() {}"],
+        );
+        assert_eq!(rows, [1, 2, 3]);
+    }
+
+    #[test]
+    fn leaves_out_unchanged_lines_and_product_code() {
+        let rows = rows_between(
+            &[
+                "fn product() -> u32 { 1 }",
+                "#[cfg(test)]",
+                "mod tests {",
+                "    const EXPECTED: u32 = 1;",
+                "}",
+            ],
+            &[
+                "fn product() -> u32 { 2 }",
+                "#[cfg(test)]",
+                "mod tests {",
+                "    const EXPECTED: u32 = 2;",
+                "}",
+            ],
+        );
+        assert_eq!(rows, [4, 5]);
+    }
+
+    #[test]
+    fn judges_each_version_on_its_own() {
+        let rows = rows_between(
+            &["#[cfg(test)]", "mod extra {", "    fn old() {}", "}"],
+            &[
+                "#[cfg(feature = \"extra\")]",
+                "mod extra {",
+                "    fn new() {}",
+                "}",
+            ],
+        );
+        assert_eq!(rows, [0, 3]);
+    }
+
+    #[test]
+    fn keeps_counting_rows_through_a_reformat_when_whitespace_is_ignored() {
+        let rows = rows_between_at(
+            RUST,
+            &["fn product() {}", "#[test]", "fn  checks() {", "}"],
+            &[
+                "fn product() {}",
+                "#[test]",
+                "fn checks() {",
+                "    assert!(true);",
+                "}",
+            ],
+            true,
+        );
+        assert_eq!(rows, [3]);
+    }
+
+    #[test]
+    fn looks_only_at_rust_files() {
+        let rows = rows_between_at(
+            "src/lib.py",
+            &["x = 1"],
+            &["#[test]", "fn arrived() {", "}"],
+            false,
+        );
+        assert_eq!(rows, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn an_unchanged_file_has_no_changed_rows() {
+        let source = ["#[test]", "fn same() {", "}"];
+        assert_eq!(rows_between(&source, &source), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn an_added_test_file_is_test_from_its_first_line() {
+        let to = "#![cfg(test)]\nfn helper() {}";
+        let from_files = package(&[]);
+        let to_files = package(&[(RUST, to)]);
+        let patch = build_patch(RUST, None, Some(to), false);
+
+        let rows =
+            ComparisonTests::new(&from_files, &to_files).changed_test_rows(RUST, RUST, &patch);
+
+        assert_eq!(rows, [0, 1]);
+    }
+
+    #[test]
+    fn a_blank_line_beside_new_test_code_is_test_code_too() {
+        let rows = rows_between(
+            &["pub fn a() {}", ""],
+            &[
+                "pub fn a() {}",
+                "",
+                "#[cfg(test)]",
+                "mod tests {",
+                "    #[test]",
+                "    fn t() {}",
+                "}",
+                "",
+            ],
+        );
+        assert_eq!(rows, [1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn a_blank_line_beside_product_code_stays_product_code() {
+        let rows = rows_between(
+            &["pub fn a() {}", "#[test]", "fn t() {}"],
+            &["pub fn a() {}", "", "pub fn b() {}", "#[test]", "fn t() {}"],
+        );
+        assert_eq!(rows, Vec::<u32>::new());
+    }
+}
