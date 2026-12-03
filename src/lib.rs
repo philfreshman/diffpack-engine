@@ -353,11 +353,17 @@ mod tests {
         let cache = HashMap::from([
             (
                 cache_key("crates", "hex", "1.0.0"),
-                package(&[("src/tests.rs", "#![cfg(test)]\nfn old() {}\n")]),
+                package(&[
+                    ("src/lib.rs", "#[cfg(test)]\nmod tests;\n"),
+                    ("src/tests.rs", "fn old() {}\n"),
+                ]),
             ),
             (
                 cache_key("crates", "hex", "2.0.0"),
-                package(&[("src/checks.rs", "#![cfg(test)]\nfn new() {}\n")]),
+                package(&[
+                    ("src/lib.rs", "mod checks;\n"),
+                    ("src/checks.rs", "fn new() {}\n"),
+                ]),
             ),
         ]);
 
@@ -371,7 +377,7 @@ mod tests {
         )
         .expect("both versions are loaded");
 
-        assert_eq!(result.test_lines, [1, 2]);
+        assert_eq!(result.test_lines, [0]);
     }
 
     fn package(files: &[(&str, &str)]) -> PackageFiles {

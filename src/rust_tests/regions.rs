@@ -1,4 +1,4 @@
-use super::lexer::{tokenize, Token, TokenKind};
+use super::lexer::{tokenize, Token, TokenKind, RAW_IDENTIFIER_MARK};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LineRange {
@@ -41,6 +41,7 @@ const ITEMS_WITH_BODY: [&str; 9] = [
 const ITEMS_ENDING_IN_SEMICOLON: [&str; 5] = ["use", "let", "const", "static", "type"];
 const ITEM_QUALIFIERS: [&str; 5] = ["unsafe", "async", "default", "auto", "extern"];
 const VISIBILITY: &str = "pub";
+const MODULE_KEYWORD: &str = "mod";
 const MAX_ATTRIBUTE_NESTING: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +77,41 @@ impl<'a> RustSource<'a> {
         }
         item_regions(&self.tokens)
     }
+
+    pub fn module_declarations(&self) -> Vec<ModuleDeclaration<'a>> {
+        let mut declarations = Vec::new();
+        let mut depth = 0usize;
+
+        for (index, token) in self.tokens.iter().enumerate() {
+            match token.text {
+                "{" => depth += 1,
+                "}" => depth = depth.saturating_sub(1),
+                _ if depth == 0 => declarations.extend(declaration_at(&self.tokens, index)),
+                _ => {}
+            }
+        }
+
+        declarations
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ModuleDeclaration<'a> {
+    pub name: &'a str,
+    pub line: usize,
+}
+
+fn declaration_at<'a>(tokens: &[Token<'a>], index: usize) -> Option<ModuleDeclaration<'a>> {
+    let keyword = tokens.get(index)?;
+    let declared = tokens.get(index + 1)?;
+    let is_declaration = keyword.text == MODULE_KEYWORD
+        && declared.kind == TokenKind::Word
+        && text_at(tokens, index + 2) == ";";
+
+    is_declaration.then(|| ModuleDeclaration {
+        name: declared.text.trim_start_matches(RAW_IDENTIFIER_MARK),
+        line: keyword.line,
+    })
 }
 
 fn text_at<'a>(tokens: &[Token<'a>], index: usize) -> &'a str {
@@ -911,5 +947,28 @@ mod tests {
     fn leaves_out_a_comment_above_ordinary_code() {
         let source = ["// Just a note.", "#[inline]", "fn product() {}"];
         assert_eq!(regions_of(&source), []);
+    }
+
+    fn declarations_of(source: &str) -> Vec<(&str, usize)> {
+        RustSource::parse(source)
+            .module_declarations()
+            .into_iter()
+            .map(|declaration| (declaration.name, declaration.line))
+            .collect()
+    }
+
+    #[test]
+    fn finds_the_top_level_module_declarations_and_their_lines() {
+        assert_eq!(
+            declarations_of(
+                "mod util;\n#[cfg(test)]\nmod tests;\nfn f() { mod inner; }\nmod r#loop;"
+            ),
+            [("util", 0), ("tests", 2), ("loop", 4)]
+        );
+    }
+
+    #[test]
+    fn an_inline_module_is_not_a_declaration_of_a_file() {
+        assert_eq!(declarations_of("mod tests {\n}\n"), []);
     }
 }

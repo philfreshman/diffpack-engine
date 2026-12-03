@@ -23,6 +23,7 @@ impl Token<'_> {
 const RAW_STRING_PREFIXES: [&str; 3] = ["r", "br", "cr"];
 const STRING_PREFIXES: [&str; 2] = ["b", "c"];
 const RAW_IDENTIFIER_PREFIX: &str = "r";
+pub(super) const RAW_IDENTIFIER_MARK: &str = "r#";
 const STRING_LITERAL: &str = "\"\"";
 const CHAR_LITERAL: &str = "''";
 const LINE_DOC: &str = "///";
