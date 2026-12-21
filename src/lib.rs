@@ -6,7 +6,10 @@ mod in_flight;
 mod package;
 mod patch;
 mod proxy;
+mod rows;
+mod rust_tests;
 mod store;
+mod tagged_tree;
 mod types;
 mod upload;
 
@@ -17,7 +20,10 @@ pub use crate::package::{
     unpack_archive, ArchiveSource, PyPiResponse, PyPiUrl,
 };
 pub use crate::patch::{build_patch, Patch};
+use crate::rust_tests::{is_rust_source, test_only_paths, ComparisonTests};
 use crate::store::{PackageFiles, PackageStore};
+use crate::tagged_tree::TaggedTree;
+use crate::types::file_content;
 pub use crate::types::{DiffFileEntry, DiffStatus, FileMapEntry, FileType};
 use crate::upload::{unpack_upload, UploadSide};
 use serde::Serialize;
@@ -60,25 +66,21 @@ fn make_active(from_key: String, to_key: String) {
     });
 }
 
-fn file_content<'a>(files: &'a HashMap<String, FileMapEntry>, path: &str) -> Option<&'a str> {
-    files.get(path).and_then(|entry| match entry.file_type {
-        FileType::File => Some(entry.content.as_str()),
-        FileType::Directory => None,
-    })
-}
-
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DiffResult {
     data: String,
     is_diff: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    test_lines: Vec<u32>,
 }
 
-impl From<Patch> for DiffResult {
-    fn from(patch: Patch) -> Self {
+impl DiffResult {
+    fn new(patch: Patch, test_lines: Vec<u32>) -> Self {
         DiffResult {
             data: patch.data,
             is_diff: patch.is_diff,
+            test_lines,
         }
     }
 }
@@ -90,7 +92,7 @@ fn diff_from_cache(
     filename: &str,
     old_path: Option<&str>,
     ignore_whitespace: bool,
-) -> Result<Patch, String> {
+) -> Result<DiffResult, String> {
     let loaded = |key: &str| {
         cache
             .get(key)
@@ -99,15 +101,17 @@ fn diff_from_cache(
     let from_files = loaded(from_key)?;
     let to_files = loaded(to_key)?;
 
-    let from_content = file_content(from_files, old_path.unwrap_or(filename));
-    let to_content = file_content(to_files, filename);
+    let from_path = old_path.unwrap_or(filename);
 
-    Ok(build_patch(
+    let patch = build_patch(
         filename,
-        from_content,
-        to_content,
+        file_content(from_files, from_path),
+        file_content(to_files, filename),
         ignore_whitespace,
-    ))
+    );
+    let test_lines =
+        ComparisonTests::new(from_files, to_files).changed_test_rows(from_path, filename, &patch);
+    Ok(DiffResult::new(patch, test_lines))
 }
 
 #[wasm_bindgen]
@@ -140,11 +144,12 @@ pub async fn build_diff_tree_for_package(
     );
     let from_files = from_files?;
     let to_files = to_files?;
-    let tree = core::build_diff_tree(
+    let (tree, rows) = core::build_diff_tree_recording_rows(
         &from_files,
         &to_files,
         similarity_threshold,
         ignore_whitespace,
+        is_rust_source,
     );
 
     make_active(
@@ -152,7 +157,10 @@ pub async fn build_diff_tree_for_package(
         cache_key(&registry, &pkg, &to),
     );
 
-    Ok(serde_wasm_bindgen::to_value(&tree)?)
+    let test_only = test_only_paths(&tree, &rows, &from_files, &to_files);
+    Ok(serde_wasm_bindgen::to_value(&TaggedTree::new(
+        &tree, &test_only,
+    ))?)
 }
 
 #[wasm_bindgen]
@@ -167,11 +175,12 @@ pub fn build_diff_tree_for_archives(
     let packages = PACKAGES.with(Rc::clone);
     let from_files = packages.replace(UploadSide::From.cache_key(), from_files);
     let to_files = packages.replace(UploadSide::To.cache_key(), to_files);
-    let tree = core::build_diff_tree(
+    let (tree, rows) = core::build_diff_tree_recording_rows(
         &from_files,
         &to_files,
         similarity_threshold,
         ignore_whitespace,
+        is_rust_source,
     );
 
     make_active(
@@ -179,7 +188,10 @@ pub fn build_diff_tree_for_archives(
         UploadSide::To.cache_key().to_owned(),
     );
 
-    Ok(serde_wasm_bindgen::to_value(&tree)?)
+    let test_only = test_only_paths(&tree, &rows, &from_files, &to_files);
+    Ok(serde_wasm_bindgen::to_value(&TaggedTree::new(
+        &tree, &test_only,
+    ))?)
 }
 
 #[wasm_bindgen]
@@ -204,7 +216,7 @@ pub fn get_diff_for_path(
             )
         })
         .map_err(|message| JsValue::from_str(&message))?;
-    Ok(serde_wasm_bindgen::to_value(&DiffResult::from(result))?)
+    Ok(serde_wasm_bindgen::to_value(&result)?)
 }
 
 #[wasm_bindgen]
@@ -232,7 +244,7 @@ pub fn get_diff_for_comparison(
             )
         })
         .map_err(|message| JsValue::from_str(&message))?;
-    Ok(serde_wasm_bindgen::to_value(&DiffResult::from(result))?)
+    Ok(serde_wasm_bindgen::to_value(&result)?)
 }
 
 #[cfg(test)]
@@ -287,7 +299,10 @@ mod tests {
 
     #[test]
     fn a_patch_reaches_js_under_camel_case_names() {
-        let result = DiffResult::from(build_patch("a.rs", Some("one\n"), Some("two\n"), false));
+        let result = DiffResult::new(
+            build_patch("a.rs", Some("one\n"), Some("two\n"), false),
+            Vec::new(),
+        );
         assert_eq!(
             serde_json::to_value(&result).unwrap(),
             serde_json::json!({
@@ -295,6 +310,76 @@ mod tests {
                 "isDiff": true,
             })
         );
+    }
+
+    #[test]
+    fn test_lines_reach_js_beside_the_patch() {
+        let result = DiffResult::new(
+            build_patch("a.rs", None, Some("#[test]\nfn t() {}"), false),
+            vec![0, 1],
+        );
+        assert_eq!(
+            serde_json::to_value(&result).unwrap()["testLines"],
+            serde_json::json!([0, 1])
+        );
+    }
+
+    #[test]
+    fn a_read_marks_the_changed_lines_of_a_test() {
+        let cache = HashMap::from([
+            (
+                cache_key("crates", "hex", "1.0.0"),
+                package(&[("src/lib.rs", "fn product() {}\n")]),
+            ),
+            (
+                cache_key("crates", "hex", "2.0.0"),
+                package(&[("src/lib.rs", "fn product() {}\n#[test]\nfn checks() {}\n")]),
+            ),
+        ]);
+
+        let result = diff_from_cache(
+            &cache,
+            &cache_key("crates", "hex", "1.0.0"),
+            &cache_key("crates", "hex", "2.0.0"),
+            "src/lib.rs",
+            None,
+            false,
+        )
+        .expect("both versions are loaded");
+
+        assert_eq!(result.test_lines, [1, 2]);
+    }
+
+    #[test]
+    fn a_renamed_file_is_judged_at_its_old_path_in_the_old_version() {
+        let cache = HashMap::from([
+            (
+                cache_key("crates", "hex", "1.0.0"),
+                package(&[
+                    ("src/lib.rs", "#[cfg(test)]\nmod tests;\n"),
+                    ("src/tests.rs", "fn old() {}\n"),
+                ]),
+            ),
+            (
+                cache_key("crates", "hex", "2.0.0"),
+                package(&[
+                    ("src/lib.rs", "mod checks;\n"),
+                    ("src/checks.rs", "fn new() {}\n"),
+                ]),
+            ),
+        ]);
+
+        let result = diff_from_cache(
+            &cache,
+            &cache_key("crates", "hex", "1.0.0"),
+            &cache_key("crates", "hex", "2.0.0"),
+            "src/checks.rs",
+            Some("src/tests.rs"),
+            false,
+        )
+        .expect("both versions are loaded");
+
+        assert_eq!(result.test_lines, [0]);
     }
 
     fn package(files: &[(&str, &str)]) -> PackageFiles {

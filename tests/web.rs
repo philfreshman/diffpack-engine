@@ -17,6 +17,19 @@ struct DiffEntry {
     status: String,
     #[serde(default)]
     children: Option<Vec<DiffEntry>>,
+    #[serde(default)]
+    test_only: bool,
+}
+
+fn find_entry<'t>(entry: &'t DiffEntry, path: &str) -> Option<&'t DiffEntry> {
+    if entry.path == path {
+        return Some(entry);
+    }
+    entry
+        .children
+        .iter()
+        .flatten()
+        .find_map(|child| find_entry(child, path))
 }
 
 fn all_statuses(entry: &DiffEntry, out: &mut Vec<String>) {
@@ -130,6 +143,64 @@ async fn a_file_view_reaches_js_as_data_and_is_diff() {
 
     assert!(!view.is_diff, "a version against itself is byte-identical");
     assert!(view.data.contains("name = \"itoa\""), "got {view:?}");
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct FileDiffWithTests {
+    data: String,
+    #[serde(default)]
+    test_lines: Vec<u32>,
+}
+
+const PATCH_HEADER_LINES: usize = 2;
+
+fn row_of_new_line(data: &str, new_line: usize) -> u32 {
+    let mut seen = 0;
+    for (row, line) in data.lines().skip(PATCH_HEADER_LINES).enumerate() {
+        if !line.starts_with("- ") {
+            seen += 1;
+        }
+        if seen == new_line {
+            return row as u32;
+        }
+    }
+    panic!("the diff has no new line {new_line}");
+}
+
+#[wasm_bindgen_test]
+async fn a_rust_diff_marks_the_changed_lines_inside_tests() {
+    const ADDED_TEST_LINE: usize = 395;
+    const ADDED_PRODUCT_LINE: usize = 372;
+
+    diff_tree("hex", "0.4.2", "0.4.3").await;
+    let value = get_diff_for_path("src/lib.rs".to_string(), None, false).expect("a diff is active");
+    let diff: FileDiffWithTests =
+        serde_wasm_bindgen::from_value(value).expect("file diff should deserialize");
+
+    let test_row = row_of_new_line(&diff.data, ADDED_TEST_LINE);
+    let product_row = row_of_new_line(&diff.data, ADDED_PRODUCT_LINE);
+    assert!(diff.test_lines.contains(&test_row), "{:?}", diff.test_lines);
+    assert!(
+        !diff.test_lines.contains(&product_row),
+        "{:?}",
+        diff.test_lines
+    );
+}
+
+#[wasm_bindgen_test]
+async fn a_rust_file_that_is_all_test_code_is_marked_test_only_in_the_tree() {
+    let tree = diff_tree("base64", "0.21.7", "0.22.0").await;
+    let marked = |path: &str| {
+        find_entry(&tree, path)
+            .unwrap_or_else(|| panic!("{path} is in the tree"))
+            .test_only
+    };
+
+    assert!(marked("src/engine/naive.rs"));
+    assert!(marked("benches/benchmarks.rs"));
+    assert!(!marked("src/lib.rs"));
+    assert!(!marked("Cargo.toml"));
 }
 
 fn downloads_of(archive_url: &str) -> u32 {

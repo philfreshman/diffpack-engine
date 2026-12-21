@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -23,6 +24,16 @@ pub struct FileMapEntry {
     #[serde(rename = "type")]
     pub file_type: FileType,
     pub content: String,
+}
+
+pub(crate) fn file_content<'a>(
+    files: &'a HashMap<String, FileMapEntry>,
+    path: &str,
+) -> Option<&'a str> {
+    files.get(path).and_then(|entry| match entry.file_type {
+        FileType::File => Some(entry.content.as_str()),
+        FileType::Directory => None,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
