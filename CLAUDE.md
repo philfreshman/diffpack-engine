@@ -60,14 +60,14 @@ The rules live in `.releaserc.json`. To release:
 `release.yml` builds `pkg/` with wasm-pack before anything else, so a build that fails stops the release before a tag exists. semantic-release then goes through these steps in order, and the first one that fails stops the rest:
 
 1. `.github/scripts/check-release-version.sh` compares the computed version with `Cargo.toml`. If they differ, the job fails and says which version the commits call for and what `Cargo.toml` says.
-2. `.github/scripts/publish-npm.sh` runs `npm publish --access public --provenance` from `pkg/`, unless that version is already on npm.
+2. `.github/scripts/publish-npm.sh` runs `npm publish --access public --provenance` from `pkg/`, unless that version is already on npm. npm accepts it through trusted publishing: the package's settings on npmjs.com trust `release.yml` in this repository, so no npm token is stored anywhere.
 3. semantic-release pushes the tag.
 4. semantic-release writes the GitHub release and uploads the `.wasm`.
 
 A failed release opens an issue in this repository. To recover:
 
 - Step 1 failed: nothing was published or tagged. Bump `Cargo.toml` to the version the error names in a `chore(release)` pull request to `development`, then merge `development` into `main` again.
-- The build or step 2 failed (for example an expired `NPM_TOKEN` secret): nothing was published or tagged. Fix the cause and re-run the job.
+- The build or step 2 failed (for example a trusted publisher on npm that no longer matches `release.yml`): nothing was published or tagged. Fix the cause and re-run the job.
 - Step 3 failed: the version is on npm but has no tag. Re-run the job. Step 2 sees the version on npm and skips it, then the tag and the release follow.
 - Step 4 failed: the version is on npm and tagged, and a re-run releases nothing because semantic-release sees the tag. Create the release by hand with the `.wasm` from the npm tarball: `npm pack @philfreshman/diffpack-engine@<version> && tar -xzf philfreshman-diffpack-engine-<version>.tgz && gh release create v<version> --verify-tag --title v<version> --generate-notes package/diffpack_engine_bg.wasm`.
 
