@@ -12,7 +12,7 @@ impl LineRange {
     }
 }
 
-const TEST_ATTRIBUTE_NAMES: [&str; 7] = [
+pub(super) const TEST_ATTRIBUTE_NAMES: [&str; 7] = [
     "test",
     "bench",
     "rstest",

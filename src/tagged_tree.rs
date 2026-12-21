@@ -38,17 +38,25 @@ fn serialize_present<S: SerializeStruct, T: Serialize>(
 
 impl Serialize for TaggedTree<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let node = self.node;
+        let DiffFileEntry {
+            path,
+            old_path,
+            file_type,
+            status,
+            added,
+            removed,
+            children: _,
+        } = self.node;
         let mut entry = serializer.serialize_struct(ENTRY_NAME, FIELD_COUNT)?;
 
-        entry.serialize_field("path", &node.path)?;
-        serialize_present(&mut entry, "oldPath", node.old_path.as_ref())?;
-        entry.serialize_field("type", &node.file_type)?;
-        entry.serialize_field("status", &node.status)?;
-        serialize_present(&mut entry, "added", node.added.as_ref())?;
-        serialize_present(&mut entry, "removed", node.removed.as_ref())?;
+        entry.serialize_field("path", path)?;
+        serialize_present(&mut entry, "oldPath", old_path.as_ref())?;
+        entry.serialize_field("type", file_type)?;
+        entry.serialize_field("status", status)?;
+        serialize_present(&mut entry, "added", added.as_ref())?;
+        serialize_present(&mut entry, "removed", removed.as_ref())?;
         serialize_present(&mut entry, "children", self.children().as_ref())?;
-        let is_test_only = self.test_only.contains(&node.path);
+        let is_test_only = self.test_only.contains(path);
         serialize_present(&mut entry, "testOnly", is_test_only.then_some(&true))?;
 
         entry.end()

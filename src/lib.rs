@@ -6,6 +6,7 @@ mod in_flight;
 mod package;
 mod patch;
 mod proxy;
+mod rows;
 mod rust_tests;
 mod store;
 mod tagged_tree;
@@ -19,9 +20,10 @@ pub use crate::package::{
     unpack_archive, ArchiveSource, PyPiResponse, PyPiUrl,
 };
 pub use crate::patch::{build_patch, Patch};
-use crate::rust_tests::{test_only_paths, ComparisonTests};
+use crate::rust_tests::{is_rust_source, test_only_paths, ComparisonTests};
 use crate::store::{PackageFiles, PackageStore};
 use crate::tagged_tree::TaggedTree;
+use crate::types::file_content;
 pub use crate::types::{DiffFileEntry, DiffStatus, FileMapEntry, FileType};
 use crate::upload::{unpack_upload, UploadSide};
 use serde::Serialize;
@@ -62,16 +64,6 @@ fn make_active(from_key: String, to_key: String) {
     ACTIVE_DIFF.with(|state| {
         *state.borrow_mut() = Some(ActiveDiff { from_key, to_key });
     });
-}
-
-pub(crate) fn file_content<'a>(
-    files: &'a HashMap<String, FileMapEntry>,
-    path: &str,
-) -> Option<&'a str> {
-    files.get(path).and_then(|entry| match entry.file_type {
-        FileType::File => Some(entry.content.as_str()),
-        FileType::Directory => None,
-    })
 }
 
 #[derive(Debug, Serialize)]
@@ -152,11 +144,12 @@ pub async fn build_diff_tree_for_package(
     );
     let from_files = from_files?;
     let to_files = to_files?;
-    let tree = core::build_diff_tree(
+    let (tree, rows) = core::build_diff_tree_recording_rows(
         &from_files,
         &to_files,
         similarity_threshold,
         ignore_whitespace,
+        is_rust_source,
     );
 
     make_active(
@@ -164,7 +157,7 @@ pub async fn build_diff_tree_for_package(
         cache_key(&registry, &pkg, &to),
     );
 
-    let test_only = test_only_paths(&tree, &from_files, &to_files, ignore_whitespace);
+    let test_only = test_only_paths(&tree, &rows, &from_files, &to_files);
     Ok(serde_wasm_bindgen::to_value(&TaggedTree::new(
         &tree, &test_only,
     ))?)
@@ -182,11 +175,12 @@ pub fn build_diff_tree_for_archives(
     let packages = PACKAGES.with(Rc::clone);
     let from_files = packages.replace(UploadSide::From.cache_key(), from_files);
     let to_files = packages.replace(UploadSide::To.cache_key(), to_files);
-    let tree = core::build_diff_tree(
+    let (tree, rows) = core::build_diff_tree_recording_rows(
         &from_files,
         &to_files,
         similarity_threshold,
         ignore_whitespace,
+        is_rust_source,
     );
 
     make_active(
@@ -194,7 +188,7 @@ pub fn build_diff_tree_for_archives(
         UploadSide::To.cache_key().to_owned(),
     );
 
-    let test_only = test_only_paths(&tree, &from_files, &to_files, ignore_whitespace);
+    let test_only = test_only_paths(&tree, &rows, &from_files, &to_files);
     Ok(serde_wasm_bindgen::to_value(&TaggedTree::new(
         &tree, &test_only,
     ))?)

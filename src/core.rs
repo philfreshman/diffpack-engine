@@ -1,5 +1,7 @@
+use crate::rows::{Row, RowKind, RowShape};
 use crate::types::{DiffFileEntry, DiffStatus, FileMapEntry, FileType};
-use similar::{ChangeTag, TextDiff, WhitespaceMode};
+use similar::{Change, ChangeTag, TextDiff, WhitespaceMode};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 pub fn whitespace_mode(ignore_whitespace: bool) -> WhitespaceMode {
@@ -21,18 +23,18 @@ pub fn get_diff_content(
         .diff_lines(from_content, to_content);
     let mut result = format!("--- from/{}\n+++ to/{}", filename, filename);
     for change in diff.iter_all_changes() {
-        let sign = match change.tag() {
-            ChangeTag::Delete => "-",
-            ChangeTag::Insert => "+",
-            ChangeTag::Equal => " ",
-        };
         result.push('\n');
-        result.push_str(sign);
-        result.push(' ');
-        let value = change.value();
-        result.push_str(value.strip_suffix('\n').unwrap_or(value));
+        row_of(change).render_into(&mut result);
     }
     result
+}
+
+fn row_of<'a>(change: Change<&'a str>) -> Row<'a> {
+    let value = change.value();
+    Row {
+        kind: RowKind::of_change(change.tag()),
+        text: value.strip_suffix('\n').unwrap_or(value),
+    }
 }
 
 pub struct DiffTreeBuilder<'a> {
@@ -44,6 +46,14 @@ pub struct DiffTreeBuilder<'a> {
     to_dirs: HashSet<String>,
     similarity_threshold: f64,
     ignore_whitespace: bool,
+    rows_wanted: fn(&str) -> bool,
+    recorded_rows: RefCell<FileRows>,
+}
+
+pub(crate) type FileRows = HashMap<String, Vec<RowShape>>;
+
+fn wants_no_rows(_path: &str) -> bool {
+    false
 }
 
 impl<'a> DiffTreeBuilder<'a> {
@@ -62,6 +72,25 @@ impl<'a> DiffTreeBuilder<'a> {
             to_dirs: Self::collect_directories(to_files),
             similarity_threshold: similarity_threshold.clamp(0.0, 1.0),
             ignore_whitespace,
+            rows_wanted: wants_no_rows,
+            recorded_rows: RefCell::default(),
+        }
+    }
+
+    pub(crate) fn recording_rows_of(mut self, rows_wanted: fn(&str) -> bool) -> Self {
+        self.rows_wanted = rows_wanted;
+        self
+    }
+
+    pub(crate) fn into_recorded_rows(self) -> FileRows {
+        self.recorded_rows.into_inner()
+    }
+
+    fn record_rows<'r>(&self, path: &str, rows: impl IntoIterator<Item = Row<'r>>) {
+        if (self.rows_wanted)(path) {
+            self.recorded_rows
+                .borrow_mut()
+                .insert(path.to_owned(), rows.into_iter().map(Row::shape).collect());
         }
     }
 
@@ -421,7 +450,7 @@ impl<'a> DiffTreeBuilder<'a> {
                     let to_content = self.file_content(self.to_files, &node.path);
 
                     if let (Some(from), Some(to)) = (from_content, to_content) {
-                        let (added, removed) = self.count_diff(from, to);
+                        let (added, removed) = self.count_diff(&node.path, from, to);
                         node.added = Some(added);
                         node.removed = Some(removed);
                         return (added, removed);
@@ -439,7 +468,7 @@ impl<'a> DiffTreeBuilder<'a> {
                             node.removed = Some(0);
                             (0, 0)
                         } else {
-                            let (added, removed) = self.count_diff(from, to);
+                            let (added, removed) = self.count_diff(&node.path, from, to);
                             node.status = if (added, removed) == (0, 0) {
                                 DiffStatus::Unchanged
                             } else {
@@ -452,6 +481,7 @@ impl<'a> DiffTreeBuilder<'a> {
                     }
                     (Some(from), None) => {
                         node.status = DiffStatus::Removed;
+                        self.record_rows(&node.path, Row::whole_file(RowKind::Removed, from));
                         let removed = from.lines().count() as u32;
                         node.added = Some(0);
                         node.removed = Some(removed);
@@ -459,6 +489,7 @@ impl<'a> DiffTreeBuilder<'a> {
                     }
                     (None, Some(to)) => {
                         node.status = DiffStatus::Added;
+                        self.record_rows(&node.path, Row::whole_file(RowKind::Added, to));
                         let added = to.lines().count() as u32;
                         node.added = Some(added);
                         node.removed = Some(0);
@@ -511,7 +542,7 @@ impl<'a> DiffTreeBuilder<'a> {
         }
     }
 
-    fn count_diff(&self, from: &str, to: &str) -> (u32, u32) {
+    fn count_diff(&self, path: &str, from: &str, to: &str) -> (u32, u32) {
         let diff = TextDiff::configure()
             .whitespace_mode(whitespace_mode(self.ignore_whitespace))
             .diff_lines(from, to);
@@ -526,6 +557,7 @@ impl<'a> DiffTreeBuilder<'a> {
                 _ => {}
             }
         }
+        self.record_rows(path, diff.iter_all_changes().map(row_of));
 
         (added, removed)
     }
@@ -571,6 +603,24 @@ pub fn build_diff_tree(
         ignore_whitespace,
     )
     .build_tree()
+}
+
+pub(crate) fn build_diff_tree_recording_rows<'a>(
+    from_files: &'a HashMap<String, FileMapEntry>,
+    to_files: &'a HashMap<String, FileMapEntry>,
+    similarity_threshold: f64,
+    ignore_whitespace: bool,
+    rows_wanted: fn(&str) -> bool,
+) -> (DiffFileEntry, FileRows) {
+    let builder = DiffTreeBuilder::new(
+        from_files,
+        to_files,
+        similarity_threshold,
+        ignore_whitespace,
+    )
+    .recording_rows_of(rows_wanted);
+    let tree = builder.build_tree();
+    (tree, builder.into_recorded_rows())
 }
 
 #[cfg(test)]
@@ -834,8 +884,8 @@ mod tests {
 
     #[test]
     fn a_reformat_only_file_counts_as_no_change_when_ignoring_whitespace() {
-        assert_eq!(builder(true).count_diff(FROM, TO), (0, 0));
-        assert_eq!(builder(false).count_diff(FROM, TO), (1, 1));
+        assert_eq!(builder(true).count_diff("a.rs", FROM, TO), (0, 0));
+        assert_eq!(builder(false).count_diff("a.rs", FROM, TO), (1, 1));
     }
 
     #[test]
@@ -967,18 +1017,18 @@ mod tests {
     #[test]
     fn counting_a_diff_returns_inserted_and_deleted_lines() {
         assert_eq!(
-            builder(false).count_diff("a\nb\nc\n", "a\nB\nc\nd\n"),
+            builder(false).count_diff("a.rs", "a\nb\nc\n", "a\nB\nc\nd\n"),
             (2, 1)
         );
-        assert_eq!(builder(false).count_diff("a\n", "a\n"), (0, 0));
-        assert_eq!(builder(false).count_diff("", "a\nb\n"), (2, 0));
-        assert_eq!(builder(false).count_diff("a\nb\n", ""), (0, 2));
+        assert_eq!(builder(false).count_diff("a.rs", "a\n", "a\n"), (0, 0));
+        assert_eq!(builder(false).count_diff("a.rs", "", "a\nb\n"), (2, 0));
+        assert_eq!(builder(false).count_diff("a.rs", "a\nb\n", ""), (0, 2));
     }
 
     #[test]
     fn counting_a_reformat_depends_on_the_whitespace_mode() {
-        assert_eq!(builder(false).count_diff(FROM, TO), (1, 1));
-        assert_eq!(builder(true).count_diff(FROM, TO), (0, 0));
+        assert_eq!(builder(false).count_diff("a.rs", FROM, TO), (1, 1));
+        assert_eq!(builder(true).count_diff("a.rs", FROM, TO), (0, 0));
     }
 
     #[test]

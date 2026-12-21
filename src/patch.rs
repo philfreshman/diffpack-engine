@@ -1,4 +1,5 @@
 use crate::core::get_diff_content;
+use crate::rows::{Row, RowKind};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,30 +19,16 @@ pub fn build_patch(
             data: "File not present in either version.".to_string(),
             is_diff: false,
         },
-        (None, Some(to)) => {
-            let header = format!("--- /dev/null\n+++ to/{filename}");
-            let mut lines = Vec::new();
-            lines.push(header);
-            for line in to.split('\n') {
-                lines.push(format!("+ {line}"));
-            }
-            Patch {
-                data: lines.join("\n"),
-                is_diff: true,
-            }
-        }
-        (Some(from), None) => {
-            let header = format!("--- from/{filename}\n+++ /dev/null");
-            let mut lines = Vec::new();
-            lines.push(header);
-            for line in from.split('\n') {
-                lines.push(format!("- {line}"));
-            }
-            Patch {
-                data: lines.join("\n"),
-                is_diff: true,
-            }
-        }
+        (None, Some(to)) => whole_file_patch(
+            format!("--- /dev/null\n+++ to/{filename}"),
+            RowKind::Added,
+            to,
+        ),
+        (Some(from), None) => whole_file_patch(
+            format!("--- from/{filename}\n+++ /dev/null"),
+            RowKind::Removed,
+            from,
+        ),
         (Some(from), Some(to)) => {
             if from == to {
                 Patch {
@@ -55,6 +42,18 @@ pub fn build_patch(
                 }
             }
         }
+    }
+}
+
+fn whole_file_patch(header: String, kind: RowKind, content: &str) -> Patch {
+    let mut data = header;
+    for row in Row::whole_file(kind, content) {
+        data.push('\n');
+        row.render_into(&mut data);
+    }
+    Patch {
+        data,
+        is_diff: true,
     }
 }
 
