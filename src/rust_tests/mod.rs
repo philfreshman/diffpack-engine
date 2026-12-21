@@ -2,26 +2,23 @@ mod lexer;
 mod module_files;
 mod regions;
 
-use crate::file_content;
-use crate::patch::{build_patch, Patch};
-use crate::types::{DiffFileEntry, DiffStatus, FileMapEntry, FileType};
+use crate::core::FileRows;
+use crate::patch::Patch;
+use crate::rows::{rendered_rows, Row, RowKind, RowShape};
+use crate::types::{file_content, DiffFileEntry, DiffStatus, FileMapEntry, FileType};
 use module_files::TestModules;
 use regions::{LineRange, RustSource};
 use std::collections::{HashMap, HashSet};
 
 pub(super) const RUST_EXTENSION: &str = ".rs";
 const TEST_MARKERS: [&str; 3] = ["test", "bench", "quickcheck"];
-const PATCH_HEADER_LINES: usize = 2;
-const REMOVED_PREFIX: &str = "- ";
-const ADDED_PREFIX: &str = "+ ";
-const PREFIX_LENGTH: usize = 2;
 const INNER_ATTRIBUTE: &str = "#![";
 
 struct TestLines(Vec<LineRange>);
 
 impl TestLines {
     fn of(modules: &mut TestModules, path: &str) -> Self {
-        if !path.ends_with(RUST_EXTENSION) {
+        if !is_rust_source(path) {
             return TestLines::none();
         }
         let Some(content) = file_content(modules.files(), path) else {
@@ -57,6 +54,10 @@ impl TestLines {
     }
 }
 
+pub(crate) fn is_rust_source(path: &str) -> bool {
+    path.ends_with(RUST_EXTENSION)
+}
+
 pub(super) fn mentions_tests(content: &str) -> bool {
     TEST_MARKERS.iter().any(|marker| content.contains(marker))
 }
@@ -67,40 +68,40 @@ struct ChangedRow {
     is_blank: bool,
 }
 
-fn changed_rows(patch: &Patch, from_tests: &TestLines, to_tests: &TestLines) -> Vec<ChangedRow> {
-    if !patch.is_diff {
-        return Vec::new();
-    }
-
-    let mut rows = Vec::new();
+fn changed_rows(
+    rows: impl IntoIterator<Item = RowShape>,
+    from_tests: &TestLines,
+    to_tests: &TestLines,
+) -> Vec<ChangedRow> {
+    let mut changed = Vec::new();
     let mut old_line = 0;
     let mut new_line = 0;
 
-    for (index, line) in patch.data.split('\n').skip(PATCH_HEADER_LINES).enumerate() {
-        let is_test = if line.starts_with(REMOVED_PREFIX) {
-            old_line += 1;
-            from_tests.contains(old_line - 1)
-        } else if line.starts_with(ADDED_PREFIX) {
-            new_line += 1;
-            to_tests.contains(new_line - 1)
-        } else {
-            old_line += 1;
-            new_line += 1;
-            continue;
+    for (index, row) in rows.into_iter().enumerate() {
+        let is_test = match row.kind {
+            RowKind::Removed => {
+                old_line += 1;
+                from_tests.contains(old_line - 1)
+            }
+            RowKind::Added => {
+                new_line += 1;
+                to_tests.contains(new_line - 1)
+            }
+            RowKind::Context => {
+                old_line += 1;
+                new_line += 1;
+                continue;
+            }
         };
-        rows.push(ChangedRow {
+        changed.push(ChangedRow {
             index: index as u32,
             is_test,
-            is_blank: line
-                .get(PREFIX_LENGTH..)
-                .unwrap_or_default()
-                .trim()
-                .is_empty(),
+            is_blank: row.is_blank,
         });
     }
 
-    absorb_blank_rows_into_tests(&mut rows);
-    rows
+    absorb_blank_rows_into_tests(&mut changed);
+    changed
 }
 
 fn absorb_blank_rows_into_tests(rows: &mut [ChangedRow]) {
@@ -137,12 +138,16 @@ impl<'a> ComparisonTests<'a> {
     }
 
     pub fn changed_test_rows(&mut self, from_path: &str, to_path: &str, patch: &Patch) -> Vec<u32> {
+        if !patch.is_diff {
+            return Vec::new();
+        }
         let (from_tests, to_tests) = self.test_lines(from_path, to_path);
         if from_tests.is_empty() && to_tests.is_empty() {
             return Vec::new();
         }
 
-        changed_rows(patch, &from_tests, &to_tests)
+        let rows = rendered_rows(&patch.data).map(Row::shape);
+        changed_rows(rows, &from_tests, &to_tests)
             .into_iter()
             .filter(|row| row.is_test)
             .map(|row| row.index)
@@ -150,7 +155,7 @@ impl<'a> ComparisonTests<'a> {
     }
 
     pub fn is_whole_test_file(&mut self, path: &str) -> bool {
-        if !path.ends_with(RUST_EXTENSION) {
+        if !is_rust_source(path) {
             return false;
         }
         if self.to.is_test_file(path) {
@@ -163,24 +168,13 @@ impl<'a> ComparisonTests<'a> {
         })
     }
 
-    pub fn is_test_only(
-        &mut self,
-        from_path: &str,
-        to_path: &str,
-        ignore_whitespace: bool,
-    ) -> bool {
+    pub fn is_test_only(&mut self, from_path: &str, to_path: &str, rows: &[RowShape]) -> bool {
         let (from_tests, to_tests) = self.test_lines(from_path, to_path);
         if from_tests.is_empty() && to_tests.is_empty() {
             return false;
         }
 
-        let patch = build_patch(
-            to_path,
-            file_content(self.from.files(), from_path),
-            file_content(self.to.files(), to_path),
-            ignore_whitespace,
-        );
-        let rows = changed_rows(&patch, &from_tests, &to_tests);
+        let rows = changed_rows(rows.iter().copied(), &from_tests, &to_tests);
         if rows.is_empty() {
             return self.is_whole_test_file(to_path);
         }
@@ -188,44 +182,41 @@ impl<'a> ComparisonTests<'a> {
     }
 }
 
-fn is_test_code(
-    node: &DiffFileEntry,
-    tests: &mut ComparisonTests,
-    ignore_whitespace: bool,
-) -> bool {
+fn is_test_code(node: &DiffFileEntry, tests: &mut ComparisonTests, rows: &FileRows) -> bool {
     if node.status == DiffStatus::Unchanged {
         return tests.is_whole_test_file(&node.path);
     }
     let from_path = node.old_path.as_deref().unwrap_or(&node.path);
-    tests.is_test_only(from_path, &node.path, ignore_whitespace)
+    let changed = rows.get(&node.path).map(Vec::as_slice).unwrap_or_default();
+    tests.is_test_only(from_path, &node.path, changed)
 }
 
 pub(crate) fn test_only_paths(
     tree: &DiffFileEntry,
+    rows: &FileRows,
     from_files: &HashMap<String, FileMapEntry>,
     to_files: &HashMap<String, FileMapEntry>,
-    ignore_whitespace: bool,
 ) -> HashSet<String> {
     let mut tests = ComparisonTests::new(from_files, to_files);
     let mut paths = HashSet::new();
-    collect_test_only(tree, &mut tests, ignore_whitespace, &mut paths);
+    collect_test_only(tree, &mut tests, rows, &mut paths);
     paths
 }
 
 fn collect_test_only(
     node: &DiffFileEntry,
     tests: &mut ComparisonTests,
-    ignore_whitespace: bool,
+    rows: &FileRows,
     paths: &mut HashSet<String>,
 ) {
     match node.file_type {
         FileType::Directory => {
             for child in node.children.iter().flatten() {
-                collect_test_only(child, tests, ignore_whitespace, paths);
+                collect_test_only(child, tests, rows, paths);
             }
         }
         FileType::File => {
-            if is_test_code(node, tests, ignore_whitespace) {
+            if is_test_code(node, tests, rows) {
                 paths.insert(node.path.clone());
             }
         }
@@ -257,6 +248,7 @@ mod test_package {
 mod tests {
     use super::test_package::package;
     use super::*;
+    use crate::core::build_diff_tree_recording_rows;
     use crate::patch::build_patch;
 
     const RUST: &str = "src/lib.rs";
@@ -276,6 +268,26 @@ mod tests {
 
     fn rows_between(from: &[&str], to: &[&str]) -> Vec<u32> {
         rows_between_at(RUST, from, to, false)
+    }
+
+    #[test]
+    fn every_test_attribute_passes_the_quick_check() {
+        for name in regions::TEST_ATTRIBUTE_NAMES {
+            assert!(mentions_tests(name), "{name} would be skipped unparsed");
+        }
+    }
+
+    #[test]
+    fn the_tree_and_the_file_view_see_the_same_rows() {
+        let from = "fn a() {}\n#[test]\nfn t() {}\n";
+        let to = "fn a() {}\n\n#[test]\nfn t() { assert!(true) }\n";
+        let (from_files, to_files) = (package(&[(RUST, from)]), package(&[(RUST, to)]));
+        let (_, recorded) =
+            build_diff_tree_recording_rows(&from_files, &to_files, 0.75, false, is_rust_source);
+        let patch = build_patch(RUST, Some(from), Some(to), false);
+        let rendered: Vec<RowShape> = rendered_rows(&patch.data).map(Row::shape).collect();
+
+        assert_eq!(recorded[RUST], rendered);
     }
 
     #[test]
@@ -430,8 +442,8 @@ mod tests {
 
     fn test_only_between(from: &[(&str, &str)], to: &[(&str, &str)]) -> Vec<String> {
         let (from, to) = (package(from), package(to));
-        let tree = crate::core::build_diff_tree(&from, &to, 0.75, false);
-        let mut paths: Vec<String> = test_only_paths(&tree, &from, &to, false)
+        let (tree, rows) = build_diff_tree_recording_rows(&from, &to, 0.75, false, is_rust_source);
+        let mut paths: Vec<String> = test_only_paths(&tree, &rows, &from, &to)
             .into_iter()
             .collect();
         paths.sort();

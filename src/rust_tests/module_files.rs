@@ -1,7 +1,6 @@
 use super::regions::RustSource;
 use super::{mentions_tests, RUST_EXTENSION};
-use crate::file_content;
-use crate::types::FileMapEntry;
+use crate::types::{file_content, FileMapEntry};
 use std::collections::{HashMap, HashSet};
 
 const MODULE_FILE_SUFFIX: &str = "/mod";
