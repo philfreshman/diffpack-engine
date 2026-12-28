@@ -67,7 +67,11 @@ impl TestLines {
     }
 }
 
-pub(crate) fn is_rust_source(path: &str) -> bool {
+pub(crate) fn can_hold_marked_tests(path: &str) -> bool {
+    is_rust_source(path) || is_script_source(path)
+}
+
+fn is_rust_source(path: &str) -> bool {
     path.ends_with(RUST_EXTENSION)
 }
 
@@ -301,8 +305,13 @@ mod tests {
         let from = "fn a() {}\n#[test]\nfn t() {}\n";
         let to = "fn a() {}\n\n#[test]\nfn t() { assert!(true) }\n";
         let (from_files, to_files) = (package(&[(RUST, from)]), package(&[(RUST, to)]));
-        let (_, recorded) =
-            build_diff_tree_recording_rows(&from_files, &to_files, 0.75, false, is_rust_source);
+        let (_, recorded) = build_diff_tree_recording_rows(
+            &from_files,
+            &to_files,
+            0.75,
+            false,
+            can_hold_marked_tests,
+        );
         let patch = build_patch(RUST, Some(from), Some(to), false);
         let rendered: Vec<RowShape> = rendered_rows(&patch.data).map(Row::shape).collect();
 
@@ -380,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn looks_only_at_rust_files() {
+    fn finds_no_test_code_in_other_languages() {
         let rows = rows_between_at(
             "src/lib.py",
             &["x = 1"],
@@ -515,7 +524,8 @@ mod tests {
 
     fn test_only_between(from: &[(&str, &str)], to: &[(&str, &str)]) -> Vec<String> {
         let (from, to) = (package(from), package(to));
-        let (tree, rows) = build_diff_tree_recording_rows(&from, &to, 0.75, false, is_rust_source);
+        let (tree, rows) =
+            build_diff_tree_recording_rows(&from, &to, 0.75, false, can_hold_marked_tests);
         let mut paths: Vec<String> = test_only_paths(&tree, &rows, &from, &to)
             .into_iter()
             .collect();
@@ -581,10 +591,64 @@ mod tests {
     }
 
     #[test]
-    fn only_rust_files_are_judged() {
+    fn a_file_in_another_language_is_never_test_only() {
         let manifest = ("Cargo.toml", "[package]\n");
         assert_eq!(
             test_only_between(&[manifest], &[manifest, ("tests/run.py", "#[test]\n")]),
+            Vec::<String>::new()
+        );
+    }
+
+    const SCRIPT_WITH_TESTS: &str = "add(1)\n\nif (import.meta.vitest) {\n  it('a')\n}\n";
+    const SCRIPT_WITH_MORE_TESTS: &str =
+        "add(1)\n\nif (import.meta.vitest) {\n  it('a')\n\n  it('b')\n}\n";
+
+    #[test]
+    fn a_script_whose_changes_are_all_in_vitest_blocks_is_test_only() {
+        assert_eq!(
+            test_only_between(
+                &[(SCRIPT, SCRIPT_WITH_TESTS)],
+                &[(SCRIPT, SCRIPT_WITH_MORE_TESTS)]
+            ),
+            [SCRIPT]
+        );
+    }
+
+    #[test]
+    fn a_vitest_block_added_below_a_blank_line_makes_a_script_test_only() {
+        assert_eq!(
+            test_only_between(&[(SCRIPT, "add(1)\n")], &[(SCRIPT, SCRIPT_WITH_TESTS)]),
+            [SCRIPT]
+        );
+    }
+
+    #[test]
+    fn a_product_change_beside_a_vitest_block_makes_a_script_not_test_only() {
+        let to = SCRIPT_WITH_MORE_TESTS.replace("add(1)", "add(2)");
+        assert_eq!(
+            test_only_between(&[(SCRIPT, SCRIPT_WITH_TESTS)], &[(SCRIPT, &to)]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_script_with_only_blank_lines_changed_is_not_test_only() {
+        let to = SCRIPT_WITH_TESTS.replace("add(1)\n", "add(1)\n\n");
+        assert_eq!(
+            test_only_between(&[(SCRIPT, SCRIPT_WITH_TESTS)], &[(SCRIPT, &to)]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_script_without_a_change_is_never_test_only() {
+        let block = "if (import.meta.vitest) {\n  it('a')\n}";
+        let same = ("src/same.ts", block);
+        assert_eq!(
+            test_only_between(
+                &[same, ("src/old.ts", block)],
+                &[same, ("src/new.ts", block)]
+            ),
             Vec::<String>::new()
         );
     }

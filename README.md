@@ -30,7 +30,7 @@ For a Rust file, both `get_diff_for_comparison` and `get_diff_for_path` also ret
 
 For a JavaScript or TypeScript file (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`), `testLines` holds the changed rows inside in-source Vitest blocks: `if (import.meta.vitest) { … }`, also with `!= null`, `!= undefined` or `!== undefined` in the condition. A block runs from the line of its `if` to the line of its closing brace. A line that it shares with other code, such as `} else {` or a whole minified file, counts as product code, and so do `describe`, `it` and `test` calls outside such a block. When the engine cannot be sure how to read a version of a file, it marks nothing in that version. That happens with JSX tags, a `/` right after a `}`, brackets that do not match, a string, template, regular expression or comment that never ends, and lines that end in a lone carriage return.
 
-The tree `build_diff_tree_for_package` and `build_diff_tree_for_archives` return marks a Rust file `testOnly: true` when it is all test code: every changed line that is not blank is test code, or, for an unchanged file, the whole file is. The native `build_diff_tree` and `DiffFileEntry` do not carry the mark.
+The tree `build_diff_tree_for_package` and `build_diff_tree_for_archives` return marks a file `testOnly: true` when every changed line that is not blank is test code by the rules above. An unchanged Rust file has the mark when the whole file is test code. An unchanged JavaScript or TypeScript file never has it. The native `build_diff_tree` and `DiffFileEntry` do not carry the mark.
 
 ### Comparing two archive files
 

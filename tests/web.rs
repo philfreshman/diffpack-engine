@@ -742,6 +742,27 @@ fn two_zips_made_by_macos_finder_compare_file_by_file() {
 }
 
 #[wasm_bindgen_test]
+fn an_uploaded_script_whose_changes_are_all_in_vitest_blocks_is_marked_test_only() {
+    let from = zip_of(&[
+        ("project-1.0/src/add.ts", "add(1)\n"),
+        ("project-1.0/src/main.ts", "main(1)\n"),
+    ]);
+    let to = zip_of(&[
+        (
+            "project-2.0/src/add.ts",
+            "add(1)\nif (import.meta.vitest) {\n  it('adds')\n}\n",
+        ),
+        ("project-2.0/src/main.ts", "main(2)\n"),
+    ]);
+
+    let tree = uploaded_tree(&from, &to);
+
+    let marked = |path| find_entry(&tree, path).map(|entry| entry.test_only);
+    assert_eq!(marked("src/add.ts"), Some(true));
+    assert_eq!(marked("src/main.ts"), Some(false));
+}
+
+#[wasm_bindgen_test]
 fn a_second_upload_replaces_the_first() {
     let first = zip_of(&[("a/notes.txt", "first\n")]);
     let second = zip_of(&[("a/notes.txt", "second\n")]);
