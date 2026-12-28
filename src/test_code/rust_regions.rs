@@ -1,16 +1,5 @@
-use super::lexer::{tokenize, Token, TokenKind, RAW_IDENTIFIER_MARK};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct LineRange {
-    pub start: usize,
-    pub end: usize,
-}
-
-impl LineRange {
-    pub fn contains(&self, line: usize) -> bool {
-        (self.start..=self.end).contains(&line)
-    }
-}
+use super::line_range::LineRange;
+use super::rust_lexer::{tokenize, Token, TokenKind, RAW_IDENTIFIER_MARK};
 
 pub(super) const TEST_ATTRIBUTE_NAMES: [&str; 7] = [
     "test",
