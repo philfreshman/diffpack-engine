@@ -22,7 +22,7 @@ pub use crate::package::{
 pub use crate::patch::{build_patch, Patch};
 use crate::store::{PackageFiles, PackageStore};
 use crate::tagged_tree::TaggedTree;
-use crate::test_code::{is_rust_source, test_only_paths, ComparisonTests};
+use crate::test_code::{can_hold_marked_tests, test_only_paths, ComparisonTests};
 use crate::types::file_content;
 pub use crate::types::{DiffFileEntry, DiffStatus, FileMapEntry, FileType};
 use crate::upload::{unpack_upload, UploadSide};
@@ -149,7 +149,7 @@ pub async fn build_diff_tree_for_package(
         &to_files,
         similarity_threshold,
         ignore_whitespace,
-        is_rust_source,
+        can_hold_marked_tests,
     );
 
     make_active(
@@ -180,7 +180,7 @@ pub fn build_diff_tree_for_archives(
         &to_files,
         similarity_threshold,
         ignore_whitespace,
-        is_rust_source,
+        can_hold_marked_tests,
     );
 
     make_active(
