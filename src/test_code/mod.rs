@@ -1,13 +1,13 @@
-mod lexer;
-mod module_files;
-mod regions;
+mod rust_lexer;
+mod rust_module_files;
+mod rust_regions;
 
 use crate::core::FileRows;
 use crate::patch::Patch;
 use crate::rows::{rendered_rows, Row, RowKind, RowShape};
 use crate::types::{file_content, DiffFileEntry, DiffStatus, FileMapEntry, FileType};
-use module_files::TestModules;
-use regions::{LineRange, RustSource};
+use rust_module_files::TestModules;
+use rust_regions::{LineRange, RustSource};
 use std::collections::{HashMap, HashSet};
 
 pub(super) const RUST_EXTENSION: &str = ".rs";
@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn every_test_attribute_passes_the_quick_check() {
-        for name in regions::TEST_ATTRIBUTE_NAMES {
+        for name in rust_regions::TEST_ATTRIBUTE_NAMES {
             assert!(mentions_tests(name), "{name} would be skipped unparsed");
         }
     }

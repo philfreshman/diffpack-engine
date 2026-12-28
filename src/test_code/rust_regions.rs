@@ -1,4 +1,4 @@
-use super::lexer::{tokenize, Token, TokenKind, RAW_IDENTIFIER_MARK};
+use super::rust_lexer::{tokenize, Token, TokenKind, RAW_IDENTIFIER_MARK};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LineRange {

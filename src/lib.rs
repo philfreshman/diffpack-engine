@@ -7,9 +7,9 @@ mod package;
 mod patch;
 mod proxy;
 mod rows;
-mod rust_tests;
 mod store;
 mod tagged_tree;
+mod test_code;
 mod types;
 mod upload;
 
@@ -20,9 +20,9 @@ pub use crate::package::{
     unpack_archive, ArchiveSource, PyPiResponse, PyPiUrl,
 };
 pub use crate::patch::{build_patch, Patch};
-use crate::rust_tests::{is_rust_source, test_only_paths, ComparisonTests};
 use crate::store::{PackageFiles, PackageStore};
 use crate::tagged_tree::TaggedTree;
+use crate::test_code::{is_rust_source, test_only_paths, ComparisonTests};
 use crate::types::file_content;
 pub use crate::types::{DiffFileEntry, DiffStatus, FileMapEntry, FileType};
 use crate::upload::{unpack_upload, UploadSide};
