@@ -1,3 +1,4 @@
+mod line_range;
 mod rust_lexer;
 mod rust_module_files;
 mod rust_regions;
@@ -6,8 +7,9 @@ use crate::core::FileRows;
 use crate::patch::Patch;
 use crate::rows::{rendered_rows, Row, RowKind, RowShape};
 use crate::types::{file_content, DiffFileEntry, DiffStatus, FileMapEntry, FileType};
+use line_range::LineRange;
 use rust_module_files::TestModules;
-use rust_regions::{LineRange, RustSource};
+use rust_regions::RustSource;
 use std::collections::{HashMap, HashSet};
 
 pub(super) const RUST_EXTENSION: &str = ".rs";
