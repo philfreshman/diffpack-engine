@@ -2,6 +2,8 @@ mod line_range;
 mod rust_lexer;
 mod rust_module_files;
 mod rust_regions;
+mod script_lexer;
+mod vitest_blocks;
 
 use crate::core::FileRows;
 use crate::patch::Patch;
@@ -11,22 +13,31 @@ use line_range::LineRange;
 use rust_module_files::TestModules;
 use rust_regions::RustSource;
 use std::collections::{HashMap, HashSet};
+use vitest_blocks::vitest_blocks;
 
 pub(super) const RUST_EXTENSION: &str = ".rs";
 const TEST_MARKERS: [&str; 3] = ["test", "bench", "quickcheck"];
 const INNER_ATTRIBUTE: &str = "#![";
+const SCRIPT_EXTENSIONS: [&str; 8] = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"];
 
 struct TestLines(Vec<LineRange>);
 
 impl TestLines {
     fn of(modules: &mut TestModules, path: &str) -> Self {
-        if !is_rust_source(path) {
-            return TestLines::none();
-        }
         let Some(content) = file_content(modules.files(), path) else {
             return TestLines::none();
         };
 
+        if is_rust_source(path) {
+            TestLines::of_rust(modules, path, content)
+        } else if is_script_source(path) {
+            TestLines(vitest_blocks(content))
+        } else {
+            TestLines::none()
+        }
+    }
+
+    fn of_rust(modules: &mut TestModules, path: &str, content: &str) -> Self {
         if modules.is_test_file(path) {
             return TestLines::everything();
         }
@@ -58,6 +69,12 @@ impl TestLines {
 
 pub(crate) fn is_rust_source(path: &str) -> bool {
     path.ends_with(RUST_EXTENSION)
+}
+
+fn is_script_source(path: &str) -> bool {
+    SCRIPT_EXTENSIONS
+        .iter()
+        .any(|extension| path.ends_with(extension))
 }
 
 pub(super) fn mentions_tests(content: &str) -> bool {
@@ -371,6 +388,60 @@ mod tests {
             false,
         );
         assert_eq!(rows, Vec::<u32>::new());
+    }
+
+    const SCRIPT: &str = "src/add.ts";
+
+    #[test]
+    fn marks_the_changed_lines_of_a_vitest_block() {
+        let rows = rows_between_at(
+            SCRIPT,
+            &["add(1)", "if (import.meta.vitest) {", "  it('a')", "}"],
+            &["add(2)", "if (import.meta.vitest) {", "  it('b')", "}"],
+            false,
+        );
+        assert_eq!(rows, [3, 4]);
+    }
+
+    #[test]
+    fn judges_each_version_of_a_script_on_its_own() {
+        let rows = rows_between_at(
+            SCRIPT,
+            &["if (import.meta.vitest) {", "  old()", "}"],
+            &["if (import.meta.env) {", "  arrived()", "}"],
+            false,
+        );
+        assert_eq!(rows, [0, 1]);
+    }
+
+    #[test]
+    fn a_script_version_that_cannot_be_read_leaves_the_marks_of_the_other() {
+        let rows = rows_between_at(
+            SCRIPT,
+            &["if (import.meta.vitest) {", "  old()", "}"],
+            &["if (import.meta.vitest) {", "  arrived('", "}"],
+            false,
+        );
+        assert_eq!(rows, [1]);
+    }
+
+    #[test]
+    fn looks_for_vitest_blocks_in_every_script_file_and_no_other() {
+        let rows_in = |path: &str| {
+            rows_between_at(
+                path,
+                &["a()", ""],
+                &["a()", "if (import.meta.vitest) {", "}", ""],
+                false,
+            )
+        };
+        for extension in SCRIPT_EXTENSIONS {
+            let path = format!("src/add{extension}");
+            assert_eq!(rows_in(&path), [1, 2], "{path}");
+        }
+        for path in ["src/add.vue", "src/add.json", "src/ts", "src/add.rs"] {
+            assert_eq!(rows_in(path), Vec::<u32>::new(), "{path}");
+        }
     }
 
     #[test]

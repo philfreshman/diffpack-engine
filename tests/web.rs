@@ -41,9 +41,9 @@ fn all_statuses(entry: &DiffEntry, out: &mut Vec<String>) {
     }
 }
 
-async fn diff_tree(pkg: &str, from: &str, to: &str) -> DiffEntry {
+async fn diff_tree(registry: &str, pkg: &str, from: &str, to: &str) -> DiffEntry {
     let value = build_diff_tree_for_package(
-        "crates".to_string(),
+        registry.to_string(),
         pkg.to_string(),
         from.to_string(),
         to.to_string(),
@@ -57,7 +57,7 @@ async fn diff_tree(pkg: &str, from: &str, to: &str) -> DiffEntry {
 
 #[wasm_bindgen_test]
 async fn diffing_two_distinct_versions_finds_real_changes() {
-    let tree = diff_tree("itoa", "1.0.11", "1.0.18").await;
+    let tree = diff_tree("crates", "itoa", "1.0.11", "1.0.18").await;
 
     let mut statuses = Vec::new();
     all_statuses(&tree, &mut statuses);
@@ -70,7 +70,7 @@ async fn diffing_two_distinct_versions_finds_real_changes() {
 
 #[wasm_bindgen_test]
 async fn diffing_a_version_against_itself_reports_no_changes() {
-    let tree = diff_tree("itoa", "1.0.18", "1.0.18").await;
+    let tree = diff_tree("crates", "itoa", "1.0.18", "1.0.18").await;
 
     let mut statuses = Vec::new();
     all_statuses(&tree, &mut statuses);
@@ -109,10 +109,10 @@ fn lib_rs_in(from: &str, to: &str) -> Result<FileDiff, String> {
 
 #[wasm_bindgen_test]
 async fn a_read_that_names_its_comparison_ignores_the_active_diff() {
-    diff_tree("itoa", "1.0.11", "1.0.18").await;
+    diff_tree("crates", "itoa", "1.0.11", "1.0.18").await;
     let expected = active_lib_rs();
 
-    diff_tree("itoa", "1.0.11", "1.0.14").await;
+    diff_tree("crates", "itoa", "1.0.11", "1.0.14").await;
     assert_ne!(active_lib_rs(), expected, "the two comparisons must differ");
 
     assert_eq!(lib_rs_in("1.0.11", "1.0.18"), Ok(expected));
@@ -134,7 +134,7 @@ async fn a_file_view_reaches_js_as_data_and_is_diff() {
         is_diff: bool,
     }
 
-    diff_tree("itoa", "1.0.18", "1.0.18").await;
+    diff_tree("crates", "itoa", "1.0.18", "1.0.18").await;
 
     let value = get_diff_for_path("Cargo.toml".to_string(), None, false)
         .expect("the active diff should have a view for Cargo.toml");
@@ -168,18 +168,13 @@ fn row_of_new_line(data: &str, new_line: usize) -> u32 {
     panic!("the diff has no new line {new_line}");
 }
 
-#[wasm_bindgen_test]
-async fn a_rust_diff_marks_the_changed_lines_inside_tests() {
-    const ADDED_TEST_LINE: usize = 395;
-    const ADDED_PRODUCT_LINE: usize = 372;
-
-    diff_tree("hex", "0.4.2", "0.4.3").await;
-    let value = get_diff_for_path("src/lib.rs".to_string(), None, false).expect("a diff is active");
+fn assert_only_the_test_line_is_marked(path: &str, test_line: usize, product_line: usize) {
+    let value = get_diff_for_path(path.to_string(), None, false).expect("a diff is active");
     let diff: FileDiffWithTests =
         serde_wasm_bindgen::from_value(value).expect("file diff should deserialize");
 
-    let test_row = row_of_new_line(&diff.data, ADDED_TEST_LINE);
-    let product_row = row_of_new_line(&diff.data, ADDED_PRODUCT_LINE);
+    let test_row = row_of_new_line(&diff.data, test_line);
+    let product_row = row_of_new_line(&diff.data, product_line);
     assert!(diff.test_lines.contains(&test_row), "{:?}", diff.test_lines);
     assert!(
         !diff.test_lines.contains(&product_row),
@@ -189,8 +184,28 @@ async fn a_rust_diff_marks_the_changed_lines_inside_tests() {
 }
 
 #[wasm_bindgen_test]
+async fn a_rust_diff_marks_the_changed_lines_inside_tests() {
+    const ADDED_TEST_LINE: usize = 395;
+    const ADDED_PRODUCT_LINE: usize = 372;
+
+    diff_tree("crates", "hex", "0.4.2", "0.4.3").await;
+
+    assert_only_the_test_line_is_marked("src/lib.rs", ADDED_TEST_LINE, ADDED_PRODUCT_LINE);
+}
+
+#[wasm_bindgen_test]
+async fn a_typescript_diff_marks_the_changed_lines_inside_vitest_blocks() {
+    const ADDED_TEST_LINE: usize = 74;
+    const ADDED_PRODUCT_LINE: usize = 38;
+
+    diff_tree("npm", "maests", "2.8.5", "2.8.6").await;
+
+    assert_only_the_test_line_is_marked("src/rewrite-code.ts", ADDED_TEST_LINE, ADDED_PRODUCT_LINE);
+}
+
+#[wasm_bindgen_test]
 async fn a_rust_file_that_is_all_test_code_is_marked_test_only_in_the_tree() {
-    let tree = diff_tree("base64", "0.21.7", "0.22.0").await;
+    let tree = diff_tree("crates", "base64", "0.21.7", "0.22.0").await;
     let marked = |path: &str| {
         find_entry(&tree, path)
             .unwrap_or_else(|| panic!("{path} is in the tree"))
