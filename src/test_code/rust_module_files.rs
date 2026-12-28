@@ -1,4 +1,4 @@
-use super::regions::RustSource;
+use super::rust_regions::RustSource;
 use super::{mentions_tests, RUST_EXTENSION};
 use crate::types::{file_content, FileMapEntry};
 use std::collections::{HashMap, HashSet};
