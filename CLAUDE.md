@@ -77,6 +77,7 @@ npm never lets a version be published twice, so a broken release is fixed with a
 
 - Branch from `development` and open PRs against `development`. `main` only takes merges from `development` (the `main source is development` check), and every merge into `main` may release.
 - Use Conventional Commits: `type(scope): description` with the type one of `bench`, `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style` or `test`, the scope optional, and `!` before the colon for a breaking change. The `conventional commits` check fails a pull request with any other commit subject. The type decides the next version, as "Releasing" describes.
+- Add no AI attribution to commits or pull requests. The `commit-msg` hook and the `conventional commits` CI job reject it, and branches named `claude/…` too (`.github/scripts/check-attribution.sh`).
 
 ## Code style
 

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+.github/scripts/check-attribution.sh message "$1"
